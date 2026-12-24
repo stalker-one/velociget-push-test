@@ -48,7 +48,7 @@ public class PlayerView extends SurfaceView {
     private final android.os.Handler wd = new android.os.Handler(android.os.Looper.getMainLooper());
     private Uri lastUri;
     private Map<String, String> lastH;
-    private int lastPos = -1, stuckMs, nudges, restartsLeft = 1;
+    private int lastPos = -1, stuckMs, nudges, restartsLeft = 4;
     private boolean internalRestart;
     private volatile boolean swVideo; // set by the watchdog: decode video in software (FFmpeg) after a hardware stall
     private String vDec = "", aDec = "";
@@ -109,12 +109,12 @@ public class PlayerView extends SurfaceView {
             else release();
             final boolean fresh = ex == null;
             lastUri = u; lastH = h; lastPos = -1; stuckMs = 0; nudges = 0;
-            if (!internalRestart) { restartsLeft = 2; swVideo = false; }
+            if (!internalRestart) { restartsLeft = 4; swVideo = false; }
             readyCb = ready; errorCb = error; readyFired = false; subtitleUri = null;
             Context c = getContext().getApplicationContext();
 
             DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
-                    .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15000).setReadTimeoutMs(25000);
+                    .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(20000).setReadTimeoutMs(45000);
             if (h != null && !h.isEmpty()) {
                 Map<String, String> copy = new HashMap<>(h);
                 String ua = null;
@@ -200,7 +200,7 @@ public class PlayerView extends SurfaceView {
                 DataSource.Factory adf = df;
                 if (audioSlaveHeaders != null && !audioSlaveHeaders.isEmpty()) {
                     DefaultHttpDataSource.Factory ahttp = new DefaultHttpDataSource.Factory()
-                            .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15000).setReadTimeoutMs(25000);
+                            .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(20000).setReadTimeoutMs(45000);
                     Map<String, String> acopy = new HashMap<>(audioSlaveHeaders);
                     String aua = null;
                     for (String k : new ArrayList<>(acopy.keySet())) if (k.equalsIgnoreCase("User-Agent")) aua = acopy.remove(k);

@@ -71,7 +71,7 @@ final class HlsDownloader {
         for (int a = 0; a < 5; a++) {
             if (it.stop) throw new Stopped();
             try {
-                byte[] data = Hls.bytes(s.url, it.headers, 80_000_000);
+                byte[] data = Hls.bytes(s.url, it.headers, 0);
                 if (s.keyUrl != null) {
                     byte[] k = keys.get(s.keyUrl);
                     if (k == null) {
@@ -128,7 +128,7 @@ final class HlsDownloader {
             final AtomicLong bytes = new AtomicLong(0);
             final Throwable[] failure = new Throwable[1];
             final Map<String, byte[]> keys = new ConcurrentHashMap<>();
-            int threads = Math.max(1, Math.min(8, it.connections));
+            int threads = Math.max(1, Math.min(32, it.connections));
             Thread[] ts = new Thread[threads];
             for (int t = 0; t < threads; t++) {
                 ts[t] = new Thread(() -> {

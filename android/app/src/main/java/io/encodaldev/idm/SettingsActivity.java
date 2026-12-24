@@ -85,11 +85,11 @@ public class SettingsActivity extends Activity {
         // downloads
         LinearLayout d = section(body, "Downloads");
         label(d, "Default connections per file");
-        chips(d, new String[]{"4", "8", "16", "32"}, indexOf(new int[]{4, 8, 16, 32}, Prefs.conns(this)),
-                i -> Prefs.putInt(this, "conns", new int[]{4, 8, 16, 32}[i]));
+        chips(d, new String[]{"4", "8", "16", "32", "64"}, indexOf(new int[]{4, 8, 16, 32, 64}, Prefs.conns(this)),
+                i -> Prefs.putInt(this, "conns", new int[]{4, 8, 16, 32, 64}[i]));
         label(d, "Downloads at the same time");
-        chips(d, new String[]{"1", "2", "3", "5"}, indexOf(new int[]{1, 2, 3, 5}, Prefs.parallel(this)),
-                i -> Prefs.putInt(this, "parallel", new int[]{1, 2, 3, 5}[i]));
+        chips(d, new String[]{"1", "3", "5", "8", "16"}, indexOf(new int[]{1, 3, 5, 8, 16}, Prefs.parallel(this)),
+                i -> Prefs.putInt(this, "parallel", new int[]{1, 3, 5, 8, 16}[i]));
         label(d, "Speed limit");
         final int[] lim = {0, 512, 1024, 2048, 5120};
         chips(d, new String[]{"Off", "512K", "1 MB", "2 MB", "5 MB"}, indexOf(lim, Prefs.getInt(this, "limit", 0)),
@@ -183,7 +183,7 @@ public class SettingsActivity extends Activity {
             ver = pi.versionName;
         } catch (Exception ignored) { }
         ab.addView(text("IDM By Encodal " + ver, 14, TXT, true));
-        TextView sub = text("Segmented downloads on up to 32 connections, resume, link details and quality list. Made by Encodal.", 12, SUB, false);
+        TextView sub = text("Segmented downloads on up to 64 connections, resume, link details and quality list. Made by Encodal.", 12, SUB, false);
         sub.setPadding(0, dp(4), 0, dp(8));
         ab.addView(sub);
         LinearLayout r = new LinearLayout(this);

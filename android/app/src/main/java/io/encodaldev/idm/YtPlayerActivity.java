@@ -806,6 +806,7 @@ public class YtPlayerActivity extends Activity {
             pv.audioSlaveHeaders = ahm;
             boolean ok = pv.playMedia(Uri.parse(src), hm, startAt, () -> {
                 if (token != playToken) return;
+                refreshTries = 0;
                 spinner.setVisibility(View.GONE);
                 if (speed != 1f) pv.setRate(speed);
                 if (muted) pv.setVolumePct(0);
@@ -819,12 +820,13 @@ public class YtPlayerActivity extends Activity {
                 spinner.setVisibility(View.GONE);
                 String why = pv.lastError();
                 final String pg = getIntent().getStringExtra("page");
-                if (refreshTries < 3 && pg != null && !pg.isEmpty() && (Segmented.googlevideo(src) || src.contains(".m3u8"))) {
+                if (refreshTries < 12 && pg != null && !pg.isEmpty() && (Segmented.googlevideo(src) || src.contains(".m3u8"))) {
                     final int attempt = ++refreshTries;
                     resumeAtMs = Math.max(0, pv.getCurrentPosition());
                     spinner.setVisibility(View.VISIBLE);
                     say(attempt == 1 ? "Getting a fresh link…" : "Trying another stream source…", 4500);
                     final String au0 = curAudio;
+                    if (triedClients.size() >= 6) triedClients.clear();
                     final java.util.Set<String> skip = new java.util.LinkedHashSet<>(triedClients);
                     final boolean allowFallbackHls = attempt >= 3;
                     new Thread(() -> {

@@ -228,7 +228,18 @@
       return Promise.resolve();
     },
     checkUpdate: () => invoke('app:checkUpdate'),
-    openLink: async () => null,
+    openLink: async (url) => {
+      const s = String(url || '');
+      if (!/^https:\/\/github\.com\/stalker-one\//.test(s)) return null;
+      const a = document.createElement('a');
+      a.href = s;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return true;
+    },
     onUpdate: on('dm:update'),
     onAddUrl: on('ui:add-url'),
   };

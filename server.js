@@ -346,6 +346,31 @@ const rpc = {
   },
 
   'app:checkUpdate': async () => {
+    const fallbackUrl = 'https://github.com/stalker-one/velociget/releases/latest/download/IDM-By-Encodal-Setup.exe';
+    const parseVer = (v) => String(v || '').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+    const isNewer = (latest, cur) => {
+      const a = parseVer(latest), b = parseVer(cur);
+      return (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0;
+    };
+    try {
+      const r = await fetch('https://api.github.com/repos/stalker-one/velociget/releases/latest', {
+        signal: AbortSignal.timeout(8000),
+        headers: { 'cache-control': 'no-cache', 'Accept': 'application/vnd.github+json', 'User-Agent': 'IDM-By-Encodal' },
+      });
+      if (r.ok) {
+        const rel = await r.json();
+        const latest = String(rel.tag_name || '').replace(/^v/i, '');
+        const asset = (rel.assets || []).find((x) => x.name === 'IDM-By-Encodal-Setup.exe');
+        return {
+          ok: true,
+          current: pkg.version,
+          latest: latest || pkg.version,
+          newer: latest ? isNewer(latest, pkg.version) : false,
+          downloadUrl: (asset && asset.browser_download_url) || fallbackUrl,
+          notes: String(rel.body || '').trim(),
+        };
+      }
+    } catch { }
     try {
       const r = await fetch('https://raw.githubusercontent.com/stalker-one/velociget/main/package.json', {
         signal: AbortSignal.timeout(8000),
@@ -353,11 +378,7 @@ const rpc = {
       });
       if (!r.ok) return { ok: false };
       const latest = String((await r.json()).version || '');
-      const n = (v) => v.split('.').map((x) => parseInt(x, 10) || 0);
-      const a = n(latest);
-      const b = n(pkg.version);
-      const newer = a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
-      return { ok: true, current: pkg.version, latest, newer: newer > 0 };
+      return { ok: true, current: pkg.version, latest, newer: isNewer(latest, pkg.version), downloadUrl: fallbackUrl, notes: '' };
     } catch {
       return { ok: false };
     }

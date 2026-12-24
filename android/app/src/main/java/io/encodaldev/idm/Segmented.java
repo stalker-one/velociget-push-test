@@ -390,10 +390,10 @@ final class Segmented {
         probe.disconnect();
         if (mime.startsWith("text/html")) throw new Exception("This link is a web page, not a file");
 
-        int workers = (ranges && total > 1_000_000) ? Math.max(1, Math.min(32, it.connections)) : 1;
-        if (yt) workers = Math.min(workers, 2); // YouTube answers 403 when many connections pull one stream
+        int workers = (ranges && total > 1_000_000) ? Math.max(1, Math.min(64, it.connections)) : 1;
+        if (yt) workers = Math.min(workers, 4); // balance speed against YouTube's per-stream 403 throttling
         // many small pieces shared by the connections: when one connection is slow the others take over, so the end of the file does not wait for a straggler
-        int n = workers > 1 ? (int) Math.max(workers, Math.min(64, total / (3L << 20))) : 1;
+        int n = workers > 1 ? (int) Math.max(workers, Math.min(256, total / (3L << 20))) : 1;
         it.resumable = ranges;
         it.name = name;
         it.mime = mime;
@@ -655,7 +655,7 @@ final class Segmented {
                         // Rotate client / mint PO token promptly (a link from a gated client won't recover by waiting).
                         long nowMs = System.currentTimeMillis();
                         if (stallSince == 0) stallSince = nowMs;
-                        if (nowMs - stallSince < 75_000L) {
+                        if (nowMs - stallSince < 120_000L) {
                             it.phase = "Refreshing link…";
                             if (nowMs - lastRef > 8_000L) {
                                 lastRef = nowMs;

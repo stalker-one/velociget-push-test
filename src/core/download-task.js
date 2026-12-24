@@ -9,7 +9,7 @@ const { Throttle } = require('./throttle');
 const names = require('./filename');
 
 const MIN_SPLIT = 512 * 1024; // a segment is only split when both halves stay >= this
-const MAX_RETRIES = 8;
+const MAX_RETRIES = 20;
 const RETRY_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const PROGRESS_MS = 500;
 const CHUNK = 16 * 1024 * 1024; // max bytes per ranged request (fewer round trips on high-latency links)
@@ -331,7 +331,7 @@ class DownloadTask extends EventEmitter {
     }
 
     if (!rec.segments.length) {
-      const want = Math.max(1, Math.min(32, rec.connections || settings.maxConnections));
+      const want = Math.max(1, Math.min(64, rec.connections || settings.maxConnections));
       if (rec.resumable && rec.total > 0 && rec.sequentialChunk > 0) {
         // In-order mode (used while the file is being joined with another stream as it arrives): many small
         // consecutive pieces, handed to the connections front to back, so the finished prefix grows at full speed.
@@ -364,7 +364,7 @@ class DownloadTask extends EventEmitter {
 
   async _transfer(fh, headers) {
     const rec = this.rec;
-    const maxConn = rec.resumable ? Math.max(1, Math.min(32, rec.connections || this.settings.maxConnections)) : 1;
+    const maxConn = rec.resumable ? Math.max(1, Math.min(64, rec.connections || this.settings.maxConnections)) : 1;
     const running = new Map();
     let fatal = null;
     this._limit = maxConn; // lowered when the server pushes back (429/503): MDM-style "use only what the server allows"

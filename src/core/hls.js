@@ -237,7 +237,7 @@ async function downloadMedia(task, ctx, media, dest, label) {
 
   let doneCount = 0;
   let bytes = 0;
-  const concurrency = Math.max(1, Math.min(32, rec.connections || task.settings.maxConnections));
+  const concurrency = Math.max(1, Math.min(64, rec.connections || task.settings.maxConnections));
   let next = 0;
   const update = () => {
     rec.downloaded = bytes;

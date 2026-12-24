@@ -285,19 +285,40 @@ public class UpdateActivity extends Activity {
         }).start();
     }
 
+    private HttpURLConnection openFollow(String u, int connectMs, int readMs, String accept) throws Exception {
+        String cur = u;
+        for (int i = 0; i < 8; i++) {
+            HttpURLConnection c = (HttpURLConnection) new URL(cur).openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(connectMs);
+            c.setReadTimeout(readMs);
+            c.setRequestProperty("User-Agent", "IDM-By-Encodal");
+            if (accept != null) c.setRequestProperty("Accept", accept);
+            int code = c.getResponseCode();
+            if (code >= 300 && code < 400 && c.getHeaderField("Location") != null) {
+                cur = new URL(new URL(cur), c.getHeaderField("Location")).toString();
+                c.disconnect();
+                continue;
+            }
+            return c;
+        }
+        throw new java.io.IOException("Too many redirects");
+    }
+
     private String read(String u) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
-        c.setConnectTimeout(12000);
-        c.setReadTimeout(15000);
-        c.setRequestProperty("User-Agent", "IDM-By-Encodal");
-        c.setRequestProperty("Accept", "application/vnd.github+json");
-        c.setInstanceFollowRedirects(true);
-        try (InputStream in = c.getInputStream()) {
-            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
-            byte[] b = new byte[8192];
-            int n;
-            while ((n = in.read(b)) > 0) bo.write(b, 0, n);
-            return bo.toString("UTF-8");
+        HttpURLConnection c = openFollow(u, 12000, 15000, "application/vnd.github+json");
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) throw new java.io.IOException("HTTP " + code);
+            try (InputStream in = c.getInputStream()) {
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                byte[] b = new byte[8192];
+                int n;
+                while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+                return bo.toString("UTF-8");
+            }
+        } finally {
+            c.disconnect();
         }
     }
 
@@ -309,12 +330,12 @@ public class UpdateActivity extends Activity {
         bar.setProgress(0);
         status.setText("Downloading update");
         new Thread(() -> {
+            HttpURLConnection c = null;
             try {
                 File f = new File(getCacheDir(), "update.apk");
-                HttpURLConnection c = (HttpURLConnection) new URL(apkUrl).openConnection();
-                c.setConnectTimeout(15000);
-                c.setReadTimeout(30000);
-                c.setRequestProperty("User-Agent", "IDM-By-Encodal");
+                c = openFollow(apkUrl, 15000, 45000, null);
+                int code = c.getResponseCode();
+                if (code != 200) throw new java.io.IOException("HTTP " + code);
                 long total = c.getContentLengthLong() > 0 ? c.getContentLengthLong() : apkSize;
                 long got = 0;
                 try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(f)) {
@@ -340,6 +361,8 @@ public class UpdateActivity extends Activity {
                     action.setAlpha(1f);
                     action.setText("Try again");
                 });
+            } finally {
+                if (c != null) try { c.disconnect(); } catch (Exception ignored) { }
             }
         }).start();
     }

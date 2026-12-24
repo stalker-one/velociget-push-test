@@ -18,8 +18,8 @@ import java.util.ArrayList;
 
 /** Downloads settings of the YouTube shortcut: quality, Wi-Fi only, storage and deleting everything. */
 public class YtDownloadSettingsActivity extends Activity {
-    private static final String[] QN = {"Ask each time", "Full HD (1080p)", "HD (720p)", "SD (480p)", "Low (360p)"};
-    private static final String[] QV = {"0", "1080", "720", "480", "360"};
+    private static final String[] QN = {"Ask each time", "4K Ultra HD (2160p)", "2K Quad HD (1440p)", "Full HD (1080p)", "HD (720p)", "SD (480p)", "Low (360p)"};
+    private static final String[] QV = {"0", "2160", "1440", "1080", "720", "480", "360"};
     private LinearLayout page;
     private TextView qualitySub;
 

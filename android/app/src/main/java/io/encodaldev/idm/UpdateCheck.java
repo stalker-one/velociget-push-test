@@ -38,41 +38,103 @@ final class UpdateCheck {
     private UpdateCheck() { }
     private static boolean done;
     private static final String BASE = "https://github.com/stalker-one/velociget/releases/latest/download/";
+    private static final String API = "https://api.github.com/repos/stalker-one/velociget/releases?per_page=10";
 
     static void run(Activity a) { run(a, false, false); }
 
     static void run(Activity a, boolean force) { run(a, force, false); }
 
+    private static HttpURLConnection openFollow(String url, long from, long to, int connectMs, int readMs) throws Exception {
+        String cur = url;
+        for (int i = 0; i < 8; i++) {
+            HttpURLConnection c = (HttpURLConnection) new URL(cur).openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(connectMs);
+            c.setReadTimeout(readMs);
+            c.setRequestProperty("User-Agent", "IDM-By-Encodal");
+            if (from >= 0) c.setRequestProperty("Range", "bytes=" + from + "-" + (to >= 0 ? to : ""));
+            int code = c.getResponseCode();
+            if (code >= 300 && code < 400 && c.getHeaderField("Location") != null) {
+                cur = new URL(new URL(cur), c.getHeaderField("Location")).toString();
+                c.disconnect();
+                continue;
+            }
+            return c;
+        }
+        throw new java.io.IOException("Too many redirects");
+    }
+
+    private static String readText(String url) throws Exception {
+        HttpURLConnection c = openFollow(url, -1, -1, 10000, 12000);
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) throw new java.io.IOException("HTTP " + code);
+            try (InputStream in = c.getInputStream()) {
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                byte[] b = new byte[8192];
+                int n;
+                while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+                return bo.toString("UTF-8");
+            }
+        } finally {
+            c.disconnect();
+        }
+    }
+
     /** manual = the person asked ("Check for updates"): also say so when there is nothing new. */
     static void run(final Activity a, boolean force, final boolean manual) {
-        if (done && !force) return;
+        if (done && !force && !manual) return;
         done = true;
         final String json = a.getString(R.string.update_json), apk = a.getString(R.string.update_apk);
         new Thread(() -> {
+            long remote = 0, size = 0;
+            String name = "", notes = "", url = BASE + apk;
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL(BASE + json).openConnection();
-                c.setConnectTimeout(8000);
-                c.setReadTimeout(8000);
-                c.setRequestProperty("User-Agent", "IDM-By-Encodal");
-                c.setInstanceFollowRedirects(true);
-                String txt;
-                try (InputStream in = c.getInputStream()) {
-                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
-                    byte[] b = new byte[4096];
-                    int n;
-                    while ((n = in.read(b)) > 0) bo.write(b, 0, n);
-                    txt = bo.toString("UTF-8");
+                try {
+                    JSONObject v = new JSONObject(readText(BASE + json));
+                    remote = v.optLong("versionCode");
+                    name = v.optString("versionName");
+                    notes = v.optString("notes").trim();
+                    size = v.optLong("size");
+                } catch (Throwable first) {
+                    org.json.JSONArray rels = new org.json.JSONArray(readText(API));
+                    boolean found = false;
+                    for (int i = 0; i < rels.length() && !found; i++) {
+                        JSONObject r = rels.getJSONObject(i);
+                        org.json.JSONArray as = r.optJSONArray("assets");
+                        if (as == null) continue;
+                        String apkFound = "", verFound = "";
+                        long sz = 0;
+                        for (int k = 0; k < as.length(); k++) {
+                            JSONObject asset = as.getJSONObject(k);
+                            String an = asset.optString("name");
+                            if (an.equals(apk)) { apkFound = asset.optString("browser_download_url"); sz = asset.optLong("size"); }
+                            if (an.equals(json)) verFound = asset.optString("browser_download_url");
+                        }
+                        if (apkFound.isEmpty()) continue;
+                        url = apkFound;
+                        size = sz;
+                        notes = r.optString("body").trim();
+                        if (!verFound.isEmpty()) {
+                            try {
+                                JSONObject v = new JSONObject(readText(verFound));
+                                remote = v.optLong("versionCode");
+                                name = v.optString("versionName");
+                                if (v.has("notes")) notes = v.optString("notes").trim();
+                            } catch (Throwable ignored) { }
+                        }
+                        found = true;
+                    }
+                    if (!found) throw first;
                 }
-                JSONObject v = new JSONObject(txt);
-                long remote = v.optLong("versionCode");
                 long mine = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).getLongVersionCode();
-                if (remote <= mine) {
+                if (remote > 0 && remote <= mine) {
                     if (manual) a.runOnUiThread(() -> Toast.makeText(a, "You're up to date", Toast.LENGTH_SHORT).show());
                     return;
                 }
-                final String name = v.optString("versionName"), notes = v.optString("notes").trim();
-                final long size = v.optLong("size");
-                a.runOnUiThread(() -> { if (!a.isFinishing() && !a.isDestroyed()) show(a, name, notes, size, BASE + apk); });
+                final String fname = name, fnotes = notes, furl = url;
+                final long fsize = size;
+                a.runOnUiThread(() -> { if (!a.isFinishing() && !a.isDestroyed()) show(a, fname, fnotes, fsize, furl); });
             } catch (Throwable e) {
                 if (manual) a.runOnUiThread(() -> Toast.makeText(a, "Could not check for updates", Toast.LENGTH_SHORT).show());
             }
@@ -93,24 +155,36 @@ final class UpdateCheck {
     }
 
     private static void show(final Activity a, String name, String notes, final long size, final String url) {
-        LinearLayout box = new LinearLayout(a);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(a, 22), dp(a, 8), dp(a, 22), 0);
-        final TextView msg = text(a, "Version " + name + (size > 0 ? " · " + MainActivity.sizeText(size) : "") + "\n\n"
-                + (notes.length() > 700 ? notes.substring(0, 700) + "…" : notes), 14, 0xFFDDDDDD, false);
-        box.addView(msg);
+        boolean dk = Nav.dark(a);
+        int txtColor = dk ? 0xFFE5EAF3 : 0xFF0F172A;
+        int subColor = dk ? 0xFF93A0B8 : 0xFF64748B;
+        int theme = dk ? android.R.style.Theme_DeviceDefault_Dialog_Alert : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
+
+        LinearLayout outer = new LinearLayout(a);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setPadding(dp(a, 22), dp(a, 8), dp(a, 22), 0);
+
+        android.widget.ScrollView sv = new android.widget.ScrollView(a);
+        final TextView msg = text(a,
+                (name.isEmpty() ? "Latest build" : "Version " + name)
+                        + (size > 0 ? " · " + MainActivity.sizeText(size) : "")
+                        + (notes.isEmpty() ? "" : "\n\n" + notes),
+                14, txtColor, false);
+        sv.addView(msg);
+        outer.addView(sv, new LinearLayout.LayoutParams(-1, -2, 1f));
+
         final ProgressBar bar = new ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(1000);
         bar.setVisibility(View.GONE);
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, dp(a, 6));
         bp.topMargin = dp(a, 14);
-        box.addView(bar, bp);
-        final TextView status = text(a, "", 12, 0xFFAAAAAA, false);
+        outer.addView(bar, bp);
+        final TextView status = text(a, "", 12, subColor, false);
         status.setPadding(0, dp(a, 6), 0, 0);
-        box.addView(status);
+        outer.addView(status);
 
-        final AlertDialog d = new AlertDialog.Builder(a, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Update available").setView(box)
+        final AlertDialog d = new AlertDialog.Builder(a, theme)
+                .setTitle("Update available").setView(outer)
                 .setPositiveButton("Update now", null).setNegativeButton("Later", null).show();
         final boolean[] busy = {false};
         d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -148,19 +222,16 @@ final class UpdateCheck {
             try {
                 final File f = new File(a.getCacheDir(), "update.apk");
                 // first ask how big it is and whether the server accepts ranges
-                HttpURLConnection p = (HttpURLConnection) new URL(url).openConnection();
-                p.setConnectTimeout(15000);
-                p.setReadTimeout(30000);
-                p.setRequestProperty("User-Agent", "IDM-By-Encodal");
-                p.setRequestProperty("Range", "bytes=0-0");
+                HttpURLConnection p = openFollow(url, 0, 0, 15000, 30000);
                 long total = -1;
                 boolean ranges = false;
                 int code = p.getResponseCode();
                 String cr = p.getHeaderField("Content-Range");
                 if (code == 206 && cr != null && cr.contains("/")) {
                     try { total = Long.parseLong(cr.substring(cr.indexOf('/') + 1).trim()); ranges = true; } catch (Exception ignored) { }
-                } else if (p.getContentLengthLong() > 0) total = p.getContentLengthLong();
+                } else if (code == 200 && p.getContentLengthLong() > 0) total = p.getContentLengthLong();
                 try { p.getInputStream().close(); } catch (Exception ignored) { }
+                p.disconnect();
                 if (total <= 0) total = hint;
                 final long all = total;
                 final AtomicLong got = new AtomicLong();
@@ -189,14 +260,12 @@ final class UpdateCheck {
                         for (int i = 0; i < parts; i++) {
                             final long from = i * step, to = Math.min(total - 1, from + step - 1);
                             ts[i] = new Thread(() -> {
-                                for (int attempt = 0; attempt < 3; attempt++) {
+                                for (int attempt = 0; attempt < 5; attempt++) {
                                     long pos = from;
+                                    HttpURLConnection c = null;
                                     try {
-                                        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-                                        c.setConnectTimeout(15000);
-                                        c.setReadTimeout(30000);
-                                        c.setRequestProperty("User-Agent", "IDM-By-Encodal");
-                                        c.setRequestProperty("Range", "bytes=" + from + "-" + to);
+                                        c = openFollow(url, from, to, 15000, 30000);
+                                        if (c.getResponseCode() != 206) throw new java.io.IOException("HTTP " + c.getResponseCode());
                                         try (InputStream in = c.getInputStream(); RandomAccessFile raf = new RandomAccessFile(f, "rw")) {
                                             raf.seek(from);
                                             byte[] b = new byte[131072];
@@ -208,6 +277,8 @@ final class UpdateCheck {
                                     } catch (Exception e) {
                                         got.addAndGet(-(pos - from));
                                         err[0] = e;
+                                    } finally {
+                                        if (c != null) try { c.disconnect(); } catch (Exception ignored) { }
                                     }
                                 }
                             });
@@ -216,14 +287,16 @@ final class UpdateCheck {
                         for (Thread t : ts) t.join();
                         if (got.get() < total) throw err[0] != null ? err[0] : new java.io.IOException("Download incomplete");
                     } else {
-                        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-                        c.setConnectTimeout(15000);
-                        c.setReadTimeout(30000);
-                        c.setRequestProperty("User-Agent", "IDM-By-Encodal");
-                        try (InputStream in = c.getInputStream(); OutputStream out = new java.io.FileOutputStream(f)) {
-                            byte[] b = new byte[131072];
-                            int n;
-                            while ((n = in.read(b)) > 0) { out.write(b, 0, n); got.addAndGet(n); }
+                        HttpURLConnection c = openFollow(url, -1, -1, 15000, 30000);
+                        try {
+                            if (c.getResponseCode() != 200) throw new java.io.IOException("HTTP " + c.getResponseCode());
+                            try (InputStream in = c.getInputStream(); OutputStream out = new java.io.FileOutputStream(f)) {
+                                byte[] b = new byte[131072];
+                                int n;
+                                while ((n = in.read(b)) > 0) { out.write(b, 0, n); got.addAndGet(n); }
+                            }
+                        } finally {
+                            c.disconnect();
                         }
                     }
                 } finally {
@@ -256,9 +329,16 @@ final class UpdateCheck {
             }
         };
         final IntentFilter flt = new IntentFilter("io.encodaldev.idm.INSTALL_DONE");
+        final java.util.concurrent.CountDownLatch regLatch = new java.util.concurrent.CountDownLatch(1);
         a.runOnUiThread(() -> {
-            if (Build.VERSION.SDK_INT >= 33) a.registerReceiver(rx[0], flt, Context.RECEIVER_NOT_EXPORTED); else a.registerReceiver(rx[0], flt);
+            try {
+                if (Build.VERSION.SDK_INT >= 33) a.registerReceiver(rx[0], flt, Context.RECEIVER_NOT_EXPORTED);
+                else a.registerReceiver(rx[0], flt);
+            } finally {
+                regLatch.countDown();
+            }
         });
+        try { regLatch.await(3, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
         PackageInstaller pi = a.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams sp = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         int id = pi.createSession(sp);

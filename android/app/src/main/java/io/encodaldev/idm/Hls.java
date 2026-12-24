@@ -54,7 +54,7 @@ final class Hls {
                 int n;
                 while ((n = in.read(b)) > 0) {
                     bo.write(b, 0, n);
-                    if (bo.size() > max) break;
+                    if (max > 0 && bo.size() > max) break;
                 }
                 return bo.toByteArray();
             }
@@ -167,7 +167,7 @@ final class Hls {
             return out;
         }
         Collections.sort(p.variants, (a, b) -> Long.compare(b.bw, a.bw));
-        List<Variant> vs = p.variants.size() > 10 ? p.variants.subList(0, 10) : p.variants;
+        List<Variant> vs = p.variants;
         // every quality of a stream has the same length: read only the smallest playlist once, so the list appears at once
         double total = 0;
         Variant small = vs.get(vs.size() - 1);

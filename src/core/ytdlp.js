@@ -736,7 +736,7 @@ async function tryDirect(task, ctx) {
   rec.ytMeta.wantHeight = wantHeight;
   const duration = cur.duration;
   const saved = (rec.direct = rec.direct || {});
-  const conns = Math.max(1, Math.min(32, rec.connections || task.settings.maxConnections));
+  const conns = Math.max(1, Math.min(64, rec.connections || task.settings.maxConnections));
   let last = 0;
   let stalls = 0;
   let subs = [];
@@ -955,7 +955,7 @@ async function runTask(task) {
     '-f', selectorFor(rec.ytdlp, ffmpeg),
     '-o', path.join(rec.workDir, 'video.%(ext)s'),
     '--merge-output-format', 'mp4',
-    '--concurrent-fragments', String(Math.max(1, Math.min(16, rec.connections || task.settings.maxConnections))),
+    '--concurrent-fragments', String(Math.max(1, Math.min(32, rec.connections || task.settings.maxConnections))),
     '--progress-template', PROGRESS,
     ...(limit ? ['--limit-rate', String(limit)] : []),
     ...(task.settings.preserveTime ? [] : ['--no-mtime']),

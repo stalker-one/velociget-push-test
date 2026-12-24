@@ -996,24 +996,30 @@ public class PreviewActivity extends Activity {
         new Thread(() -> {
             try {
                 final java.io.File f = new java.io.File(getCacheDir(), "preview.mp4");
-                final long chunk = 8L * 1024 * 1024, limit = 80L * 1024 * 1024;
+                final long chunk = 2L * 1024 * 1024;
                 long pos = 0, total = -1;
                 try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
                     while (total < 0 || pos < total) {
                         java.net.HttpURLConnection c = Segmented.open(uri, pos, pos + chunk - 1, 8, headers);
                         int code = c.getResponseCode();
-                        if (code != 206 && code != 200) throw new Exception("HTTP " + code);
+                        if (code != 206 && code != 200) { c.disconnect(); throw new Exception("HTTP " + code); }
                         String cr = c.getHeaderField("Content-Range");
                         if (cr != null && cr.contains("/")) {
                             try { total = Long.parseLong(cr.substring(cr.indexOf('/') + 1).trim()); } catch (Exception ignored) { }
-                        } else if (code == 200) {
+                        } else if (code == 200 && c.getContentLengthLong() > 0) {
                             total = c.getContentLengthLong();
                         }
-                        if (total > limit) { c.disconnect(); runOnUiThread(() -> say("This file is too big to preview before downloading.\nDownload it, then preview it.")); return; }
                         try (InputStream in = c.getInputStream()) {
                             byte[] b = new byte[65536];
                             int n;
-                            while ((n = in.read(b)) > 0) { out.write(b, 0, n); pos += n; }
+                            while ((n = in.read(b)) > 0) {
+                                out.write(b, 0, n);
+                                pos += n;
+                                final long pNow = pos, tNow = total;
+                                if ((pNow & 0xFFFFF) < 65536) {
+                                    runOnUiThread(() -> message.setText("Loading preview… " + MainActivity.sizeText(pNow) + (tNow > 0 ? " / " + MainActivity.sizeText(tNow) : "")));
+                                }
+                            }
                         }
                         c.disconnect();
                         if (code == 200) break;
@@ -1131,7 +1137,7 @@ public class PreviewActivity extends Activity {
                 ByteArrayOutputStream bo = new ByteArrayOutputStream();
                 byte[] buf = new byte[8192];
                 int n;
-                while ((n = in.read(buf)) > 0 && bo.size() < 60000) bo.write(buf, 0, n);
+                while ((n = in.read(buf)) > 0 && bo.size() < 524288) bo.write(buf, 0, n);
                 in.close();
                 final String text = bo.toString("UTF-8");
                 runOnUiThread(() -> { spinner.setVisibility(View.GONE); tv.setText(text); });

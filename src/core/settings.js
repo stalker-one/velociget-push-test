@@ -40,7 +40,7 @@ function defaultSettings() {
     apiToken: crypto.randomBytes(24).toString('hex'),
     captureEnabled: true,
     captureExtensions: CAPTURE_EXTENSIONS,
-    minCaptureSize: 512 * 1024,
+    minCaptureSize: 0,
     excludedSites: EXCLUDED_SITES,
     excludedAddresses: [],
     fileTypesVersion: FILE_TYPES_VERSION,

@@ -743,13 +743,15 @@ async function checkForUpdate(manual) {
   if (!r || !r.ok || !r.newer) return;
   if (!manual && localStorage.getItem('skipUpdate') === r.latest) return;
   if (document.getElementById('dlgUpdate')) return;
+  const dlUrl = r.downloadUrl || 'https://github.com/stalker-one/velociget/releases/latest/download/IDM-By-Encodal-Setup.exe';
+  const notesHtml = r.notes ? `<pre style="max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px;background:rgba(127,127,127,0.08);padding:8px;border-radius:6px;margin:8px 0">${esc(r.notes)}</pre>` : '';
   const d = document.createElement('dialog');
   d.id = 'dlgUpdate';
-  d.innerHTML = `<h3>Update available</h3><p>IDM By Encodal <b>${esc(r.latest)}</b> is ready (you have ${esc(r.current)}).</p><p class="hint">Download the new installer from the releases page and run it. Your downloads and settings are kept.</p><div class="row" style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button type="button" data-a="skip">Skip this version</button><button type="button" data-a="later">Later</button><button type="button" data-a="go" class="primary">Download update</button></div>`;
+  d.innerHTML = `<h3>Update available</h3><p>IDM By Encodal <b>${esc(r.latest)}</b> is ready (you have ${esc(r.current)}).</p>${notesHtml}<p class="hint">Download the new installer from the releases page and run it. Your downloads and settings are kept.</p><div class="row" style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button type="button" data-a="skip">Skip this version</button><button type="button" data-a="later">Later</button><button type="button" data-a="go" class="primary">Download update</button></div>`;
   d.onclick = (e) => {
     const a = e.target.dataset && e.target.dataset.a;
     if (!a) return;
-    if (a === 'go') api.openLink('https://github.com/stalker-one/velociget/releases/download/v0.1.0/IDM-By-Encodal-Setup.exe');
+    if (a === 'go') api.openLink(dlUrl);
     if (a === 'skip') localStorage.setItem('skipUpdate', r.latest);
     d.close(); d.remove();
   };

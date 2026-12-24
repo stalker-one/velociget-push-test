@@ -83,8 +83,8 @@ class DownloadManager extends EventEmitter {
 
   setSettings(patch) {
     const next = { ...this.settings, ...patch };
-    next.maxConnections = clamp(Math.round(next.maxConnections) || 16, 1, 32);
-    next.maxConcurrent = clamp(Math.round(next.maxConcurrent) || 3, 1, 16);
+    next.maxConnections = clamp(Math.round(next.maxConnections) || 16, 1, 64);
+    next.maxConcurrent = clamp(Math.round(next.maxConcurrent) || 6, 1, 64);
     next.speedLimit = Math.max(0, Math.round(next.speedLimit) || 0);
     this.settings = next;
     this.throttle.setLimit(next.speedLimit);
