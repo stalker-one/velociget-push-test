@@ -39,6 +39,7 @@ public class PlayerView extends SurfaceView {
     private ExoPlayer ex;
     private int vw, vh, mode;
     public String audioSlave;   // optional separate audio stream (video-only + audio-only pairs)
+    public String audioSlaveHeaders; // request headers for a separate audio stream
     private Runnable readyCb, errorCb, endCb;
     private boolean readyFired;
     private Uri subtitleUri;
@@ -144,6 +145,21 @@ public class PlayerView extends SurfaceView {
                 http.setDefaultRequestProperties(copy);
             }
             DataSource.Factory df = YtChunked.wrap(new DefaultDataSource.Factory(c, http)); // YouTube streams are read in pieces: a plain open-ended request gets HTTP 403
+            DataSource.Factory audioDf = df;
+            if (audioSlave != null && !audioSlave.isEmpty() && audioSlaveHeaders != null && !audioSlaveHeaders.isEmpty()) {
+                DefaultHttpDataSource.Factory audioHttp = new DefaultHttpDataSource.Factory()
+                        .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15000).setReadTimeoutMs(25000);
+                Map<String, String> audioCopy = new HashMap<>();
+                for (String ln : audioSlaveHeaders.split("\\n")) {
+                    int sep = ln.indexOf(':');
+                    if (sep > 0) audioCopy.put(ln.substring(0, sep).trim(), ln.substring(sep + 1).trim());
+                }
+                String audioUa = null;
+                for (String k : new ArrayList<>(audioCopy.keySet())) if (k.equalsIgnoreCase("User-Agent")) audioUa = audioCopy.remove(k);
+                if (audioUa != null) audioHttp.setUserAgent(audioUa);
+                audioHttp.setDefaultRequestProperties(audioCopy);
+                audioDf = YtChunked.wrap(new DefaultDataSource.Factory(c, audioHttp));
+            }
             DefaultMediaSourceFactory msf = new DefaultMediaSourceFactory(df, new androidx.media3.extractor.DefaultExtractorsFactory()
                     .setMp4ExtractorFlags(androidx.media3.extractor.mp4.Mp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS));
 
@@ -226,7 +242,7 @@ public class PlayerView extends SurfaceView {
             MediaItem item = MediaItem.fromUri(u);
             if (audioSlave != null && !audioSlave.isEmpty()) {
                 MediaSource v = msf.createMediaSource(item);
-                MediaSource a = new ProgressiveMediaSource.Factory(df).createMediaSource(MediaItem.fromUri(Uri.parse(audioSlave)));
+                MediaSource a = new ProgressiveMediaSource.Factory(audioDf).createMediaSource(MediaItem.fromUri(Uri.parse(audioSlave)));
                 ex.setMediaSource(new MergingMediaSource(v, a));
             } else {
                 ex.setMediaSource(msf.createMediaSource(item)); // the source of this video, with its own headers

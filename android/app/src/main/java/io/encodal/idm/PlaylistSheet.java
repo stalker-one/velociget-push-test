@@ -266,7 +266,7 @@ final class PlaylistSheet {
                     go.setOnClickListener(v -> {
                         if (chosen[0] == null) return;
                         dlg.dismiss();
-                        queueAll(app, entries, chosen[0].height, listTitle[0], listThumb[0], listChan[0], priv);
+                        queueAll(host, app, entries, chosen[0].height, listTitle[0], listThumb[0], listChan[0], priv);
                     });
                 });
             } catch (final Exception e) {
@@ -282,14 +282,27 @@ final class PlaylistSheet {
     }
 
     /** Resolves each episode in turn and hands it to the download service at the chosen quality. */
-    private static void queueAll(final Context app, final List<JSONObject> entries, final int height, final String listTitle, final String listThumb, final String listChan, final boolean priv) {
+    private static void queueAll(final Activity host, final Context app, final List<JSONObject> entries, final int height, final String listTitle, final String listThumb, final String listChan, final boolean priv) {
         UI.post(() -> Toast.makeText(app, "Queuing " + entries.size() + " videos…", Toast.LENGTH_SHORT).show());
         QUEUE.execute(() -> {
-            int ok = 0;
+            int ok = 0, failed = 0;
+            String firstError = "";
             for (int i = 0; i < entries.size(); i++) {
                 try {
                     JSONObject e = entries.get(i);
-                    Extractor.Info in = PyEngine.probe(app, e.optString("url"));
+                    String entryUrl = e.optString("url");
+                    Extractor.Info in = null;
+                    // Use the same native/token-aware resolver as a single-video download first.
+                    // The old playlist path called yt-dlp directly, bypassing native stream validation.
+                    try { in = Resolver.get(host, entryUrl, false); } catch (Throwable nativeError) {
+                        firstError = firstError.isEmpty() ? String.valueOf(nativeError.getMessage()) : firstError;
+                    }
+                    if (in == null || in.fmts.isEmpty()) in = PyEngine.probe(app, entryUrl);
+                    if (in == null || in.fmts.isEmpty()) {
+                        failed++;
+                        if (firstError.isEmpty()) firstError = "No valid streams were returned";
+                        continue;
+                    }
                     Extractor.Fmt pick = null;
                     int bestH = -1;
                     for (Extractor.Fmt f : in.fmts) {
@@ -299,7 +312,11 @@ final class PlaylistSheet {
                         if (h <= height && h > bestH) { pick = f; bestH = h; }
                     }
                     if (pick == null) for (Extractor.Fmt f : in.fmts) if (f.video && (f.audio || !f.audioUrl.isEmpty())) { pick = f; break; }
-                    if (pick == null) continue;
+                    if (pick == null) {
+                        failed++;
+                        if (firstError.isEmpty()) firstError = "No compatible quality for " + entryUrl;
+                        continue;
+                    }
                     String headers = (pick.headers == null ? "" : pick.headers) + MainActivity.advancedHeaders(app);
                     Intent s = new Intent(app, DownloadService.class).setAction(DownloadService.ADD)
                             .putExtra("url", pick.url).putExtra("connections", Prefs.conns(app))
@@ -312,10 +329,15 @@ final class PlaylistSheet {
                     if (pick.hls) s.putExtra("hls", true);
                     app.startForegroundService(s);
                     ok++;
-                } catch (Throwable ignored) { }
+                } catch (Throwable e) {
+                    failed++;
+                    if (firstError.isEmpty()) firstError = String.valueOf(e.getMessage() == null ? e : e.getMessage());
+                }
             }
-            final int done = ok;
-            UI.post(() -> Toast.makeText(app, done + " of " + entries.size() + " videos queued", Toast.LENGTH_LONG).show());
+            final int done = ok, bad = failed;
+            final String detail = firstError;
+            UI.post(() -> Toast.makeText(app, done + " of " + entries.size() + " videos queued"
+                    + (bad > 0 ? " · " + bad + " failed" + (detail.isEmpty() ? "" : ": " + detail) : ""), Toast.LENGTH_LONG).show());
         });
     }
 }

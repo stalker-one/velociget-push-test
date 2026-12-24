@@ -1313,7 +1313,7 @@ public class MainActivity extends Activity {
         if (f == null || f.hls) { toast("Preview is not available for this one"); return; }
         Extractor.Fmt p = previewPick(in, f);
         Extractor.Fmt s2 = soundFor(in, p);
-        openPreview(p.url, p.headers, p.mime, p.name, s2 != null ? s2.url : p.audioUrl);
+        openPreview(p.url, p.headers, p.mime, p.name, s2 != null ? s2.url : p.audioUrl, s2 != null ? s2.headers : p.audioHeaders);
     }
 
     private void startPicked(AlertDialog dlg, Extractor.Info in, Extractor.Fmt f) {
@@ -1737,22 +1737,28 @@ public class MainActivity extends Activity {
                 || e.matches("mp4|m4v|webm|mkv|mov|3gp|mp3|m4a|aac|ogg|opus|wav|flac|jpg|jpeg|png|gif|webp|bmp|txt|log|md|json|csv|xml");
     }
 
-    private void openPreview(String uri, String headers, String mime, String title) { openPreview(uri, headers, mime, title, ""); }
+    private void openPreview(String uri, String headers, String mime, String title) { openPreview(uri, headers, mime, title, "", ""); }
 
     private boolean ytApp() { return getResources().getBoolean(R.bool.is_youtube); }
 
     private void openPreview(String uri, String headers, String mime, String title, String audio) {
+        openPreview(uri, headers, mime, title, audio, "");
+    }
+
+    private void openPreview(String uri, String headers, String mime, String title, String audio, String audioHeaders) {
         if (ytApp() && (mime == null || mime.startsWith("video/") || mime.startsWith("audio/") || mime.isEmpty())) {
             java.util.ArrayList<String> u = new java.util.ArrayList<>(), n = new java.util.ArrayList<>();
             u.add(uri);
             n.add(title == null ? "" : title);
             startActivity(new Intent(this, YtPlayerActivity.class).putStringArrayListExtra("uris", u).putStringArrayListExtra("names", n)
                     .putStringArrayListExtra("thumbs", new java.util.ArrayList<>(java.util.Collections.singletonList(uri != null && uri.startsWith("http") && curThumb != null ? curThumb : "")))
-                    .putExtra("headers", headers == null ? "" : headers).putExtra("audio_uri", audio == null ? "" : audio).putExtra("page", curPage));
+                    .putExtra("headers", headers == null ? "" : headers).putExtra("audio_uri", audio == null ? "" : audio)
+                    .putExtra("audio_headers", audioHeaders == null ? "" : audioHeaders).putExtra("page", curPage));
             return;
         }
         startActivity(new Intent(this, PreviewActivity.class).putExtra("audio_uri", audio == null ? "" : audio).putExtra("uri", uri).putExtra("headers", headers == null ? "" : headers)
-                .putExtra("mime", mime == null ? "" : mime).putExtra("title", title == null ? "" : title).putExtra("page", curPage));
+                .putExtra("mime", mime == null ? "" : mime).putExtra("title", title == null ? "" : title)
+                .putExtra("audio_headers", audioHeaders == null ? "" : audioHeaders).putExtra("page", curPage));
     }
 
     private void copy(String what, String text) {

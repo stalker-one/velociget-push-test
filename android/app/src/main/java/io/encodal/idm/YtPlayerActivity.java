@@ -774,6 +774,7 @@ public class YtPlayerActivity extends Activity {
             }
             String au = getIntent().getStringExtra("audio_uri");
             pv.audioSlave = au == null || au.isEmpty() || !src.startsWith("http") ? null : au;
+            pv.audioSlaveHeaders = getIntent().getStringExtra("audio_headers");
             boolean ok = pv.playMedia(Uri.parse(src), hm, 0, () -> {
                 if (token != playToken) return;
                 spinner.setVisibility(View.GONE);
@@ -801,6 +802,8 @@ public class YtPlayerActivity extends Activity {
                             if (fr == null) { spinner.setVisibility(View.GONE); say("This video can't be played" + (why.isEmpty() ? "" : "\n" + why), 7000); return; }
                             uris.set(at, fr[0]);
                             if (fr[1] != null) getIntent().putExtra("audio_uri", fr[1]);
+                            if (fr.length > 2 && fr[2] != null && !fr[2].isEmpty()) getIntent().putExtra("headers", fr[2]);
+                            if (fr.length > 3 && fr[3] != null && !fr[3].isEmpty()) getIntent().putExtra("audio_headers", fr[3]);
                             play(at);
                         });
                     }).start();

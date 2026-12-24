@@ -58,17 +58,27 @@ final class Segmented {
             try {
                 Extractor.Info in = Extractor.resolve(it.page);
                 String vi = itag(it.url), ai = it.audioUrl.isEmpty() ? "" : itag(it.audioUrl);
-                String nv = null, na = null;
+                String nv = null, na = null, nh = null, nah = null;
                 for (Extractor.Fmt f : in.fmts) {
-                    if (f.url != null && googlevideo(f.url) && !vi.isEmpty() && itag(f.url).equals(vi) && nv == null) nv = f.url;
+                    if (f.url != null && googlevideo(f.url) && !vi.isEmpty() && itag(f.url).equals(vi) && nv == null) {
+                        nv = f.url;
+                        nh = f.headers;
+                    }
                     if (!ai.isEmpty() && na == null) {
-                        if (f.audioUrl != null && !f.audioUrl.isEmpty() && itag(f.audioUrl).equals(ai)) na = f.audioUrl;
-                        else if (f.url != null && itag(f.url).equals(ai)) na = f.url;
+                        if (f.audioUrl != null && !f.audioUrl.isEmpty() && itag(f.audioUrl).equals(ai)) {
+                            na = f.audioUrl;
+                            nah = f.audioHeaders;
+                        } else if (f.url != null && itag(f.url).equals(ai)) {
+                            na = f.url;
+                            nah = f.headers;
+                        }
                     }
                 }
                 if (nv == null) return false;
                 it.url = nv;
+                if (nh != null && !nh.isEmpty()) it.headers = nh;
                 if (na != null) it.audioUrl = na;
+                if (nah != null && !nah.isEmpty()) it.audioHeaders = nah;
                 it.refreshedAt = System.currentTimeMillis();
                 return true;
             } catch (Throwable e) {
@@ -82,15 +92,23 @@ final class Segmented {
         try {
             Extractor.Info in = Extractor.resolve(page);
             String vi = itag(vUrl), ai = aUrl == null || aUrl.isEmpty() ? "" : itag(aUrl);
-            String nv = null, na = null;
+            String nv = null, na = null, nh = null, nah = null;
             for (Extractor.Fmt f : in.fmts) {
-                if (f.url != null && googlevideo(f.url) && !vi.isEmpty() && itag(f.url).equals(vi) && nv == null) nv = f.url;
+                if (f.url != null && googlevideo(f.url) && !vi.isEmpty() && itag(f.url).equals(vi) && nv == null) {
+                    nv = f.url;
+                    nh = f.headers;
+                }
                 if (!ai.isEmpty() && na == null) {
-                    if (f.audioUrl != null && !f.audioUrl.isEmpty() && itag(f.audioUrl).equals(ai)) na = f.audioUrl;
-                    else if (f.url != null && itag(f.url).equals(ai)) na = f.url;
+                    if (f.audioUrl != null && !f.audioUrl.isEmpty() && itag(f.audioUrl).equals(ai)) {
+                        na = f.audioUrl;
+                        nah = f.audioHeaders;
+                    } else if (f.url != null && itag(f.url).equals(ai)) {
+                        na = f.url;
+                        nah = f.headers;
+                    }
                 }
             }
-            return nv == null ? null : new String[]{nv, na};
+            return nv == null ? null : new String[]{nv, na, nh, nah};
         } catch (Throwable e) { return null; }
     }
 

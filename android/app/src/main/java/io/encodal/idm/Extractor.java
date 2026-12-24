@@ -890,8 +890,8 @@ final class Extractor {
 
     /**
      * YouTube answers 403 to some stream links part-way through a file. Instead of guessing which way of asking works, test the real link
-     * at three places in the file (near the start, a quarter in, the end) in six ways (with a token made for the video, for the visitor
-     * identity or none; with or without the Origin header), keep the way that works everywhere and put the result into potNote.
+     * in the initial byte window using a token with/without Origin and a plain request with/without Origin.
+     * Far-ahead ranges can be throttled even with a valid token, so they must not invalidate the whole format.
      */
     private static void applyPot(final Info in, JSONObject answer, final String id) {
         try {
@@ -901,25 +901,27 @@ final class Extractor {
             if (test == null) return;
             Matcher m = Pattern.compile("[?&]clen=(\\d+)").matcher(test.url);
             long clen = m.find() ? Long.parseLong(m.group(1)) : 0;
-            if (clen < 4_000_000L) return;                       // too small to tell: leave it
+            if (clen <= 0L) return;
             String vd = "";
             JSONObject rc = answer == null ? null : answer.optJSONObject("responseContext");
             if (rc != null) vd = rc.optString("visitorData");
             if (vd.isEmpty()) vd = VISITOR;
             final String vdf = vd;
             final Fmt t = test;
-            // Check byte ranges near the start, middle and end. This catches long-video failures
-            // without issuing dozens of redundant probes for every link.
+            // YouTube can throttle ranges far ahead of the playback window even when a URL is valid.
+            // Only validate the initial window here; the player/downloader handles later range retries.
             java.util.List<Long> offs = new ArrayList<>();
-            for (long off : new long[]{2_000_000L, clen / 2L, clen - 70_000L}) {
-                if (off > 0 && off < clen && !offs.contains(off)) offs.add(off);
+            for (long off : new long[]{0L, Math.min(64_000L, Math.max(0L, clen - 1024L))}) {
+                if (off >= 0 && off < clen && !offs.contains(off)) offs.add(off);
             }
             java.util.concurrent.ExecutorService px = java.util.concurrent.Executors.newFixedThreadPool(8);
             java.util.concurrent.Future<String> fv = px.submit(() -> PoToken.get(id, 6000));
             String tokV;
             try { tokV = fv.get(10, java.util.concurrent.TimeUnit.SECONDS); } catch (Exception e) { tokV = ""; }
-            final String[] names = {"plain+O", "plain", "token+O", "token"};
-            final String[] pots = {"", "", tokV, tokV};
+            // Prefer a valid PO token when it works. A plain URL may pass the first probe but
+            // then be denied by YouTube on later chunks, leaving preview/download stuck at 0%.
+            final String[] names = {"token+O", "token", "plain+O", "plain"};
+            final String[] pots = {tokV, tokV, "", ""};
             final boolean[] origin = {true, false, true, false};
             final String hO = t.headers.contains("Origin:") ? t.headers : t.headers + "\nOrigin: https://www.youtube.com", hN = noOrigin(t.headers);
             java.util.List<java.util.concurrent.Future<Integer>> fut = new ArrayList<>();
@@ -931,7 +933,7 @@ final class Extractor {
             }
             int best = 0, bestOk = -1;
             StringBuilder sum = new StringBuilder();
-            sum.append(clen / 1_048_576L).append("MB ");
+            sum.append(clen / 1_048_576L).append("MB (start-window probes) ");
             try {
                 for (int v = 0; v < names.length; v++) {
                     int ok = 0;
@@ -939,7 +941,7 @@ final class Extractor {
                     for (int k = 0; k < offs.size(); k++) {
                         int code = fut.get(v * offs.size() + k).get(12, java.util.concurrent.TimeUnit.SECONDS);
                         long mb = offs.get(k) / 1_048_576L;
-                        row.append(k > 0 ? " " : "").append(k == offs.size() - 1 ? "end" : String.valueOf(mb)).append(code == 206 || code == 200 ? "+" : code < 0 ? "-" : "=" + code);
+                        row.append(k > 0 ? " " : "").append(k == 0 ? "start" : "near-start").append(code == 206 || code == 200 ? "+" : code < 0 ? "-" : "=" + code);
                         if (code == 206 || code == 200) ok++;
                     }
                     sum.append('\n').append(names[v]).append(": ").append(row);
