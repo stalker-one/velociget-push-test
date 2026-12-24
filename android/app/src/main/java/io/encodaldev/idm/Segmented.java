@@ -47,72 +47,172 @@ final class Segmented {
         return m.find() ? m.group(1) : "";
     }
 
+    private static volatile Context APP;
+    private static final java.util.Map<Integer, java.util.Set<String>> BAD_CLIENTS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<Integer, String> CUR_CLIENT = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<Integer, Boolean> USE_QUERY_RANGE = new java.util.concurrent.ConcurrentHashMap<>();
+
     static final class Fresh {
-        final String url, headers, audioUrl, audioHeaders;
+        final String url, headers, audioUrl, audioHeaders, client;
+        final boolean hls;
         Fresh(String url, String headers, String audioUrl, String audioHeaders) {
+            this(url, headers, audioUrl, audioHeaders, "", false);
+        }
+        Fresh(String url, String headers, String audioUrl, String audioHeaders, String client, boolean hls) {
             this.url = url;
             this.headers = headers;
             this.audioUrl = audioUrl;
             this.audioHeaders = audioHeaders;
+            this.client = client == null ? "" : client;
+            this.hls = hls;
         }
+    }
+
+    private static boolean checkOffset(String url, String headers, long verifyAt) {
+        if (verifyAt < 0 || !googlevideo(url)) return true;
+        HttpURLConnection c = null;
+        try {
+            c = open(url, verifyAt, verifyAt + 1023, 4, headers);
+            int code = c.getResponseCode();
+            if (code == 206 || code == 200) {
+                try (InputStream is = c.getInputStream()) { is.read(new byte[256]); }
+                return true;
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static Fresh pickMatch(Extractor.Info in, String vi, String ai, boolean allowHls) {
+        if (in == null || in.fmts.isEmpty()) return null;
+        Extractor.Fmt vf = null, af = null;
+        for (Extractor.Fmt f : in.fmts) {
+            if (f.url == null || f.url.isEmpty()) continue;
+            if (f.hls && !allowHls) continue;
+            if (googlevideo(f.url) && !vi.isEmpty() && itag(f.url).equals(vi) && vf == null) vf = f;
+            if (!ai.isEmpty() && af == null) {
+                if (f.audioUrl != null && !f.audioUrl.isEmpty() && itag(f.audioUrl).equals(ai)) {
+                    af = new Extractor.Fmt();
+                    af.url = f.audioUrl;
+                    af.headers = f.audioHeaders;
+                } else if (itag(f.url).equals(ai)) af = f;
+            }
+        }
+        if (vf == null && allowHls) {
+            // Prefer muxed single-file MP4 or HLS fallback when adaptive streams fail in preview
+            for (Extractor.Fmt f : in.fmts) {
+                if (f.url != null && f.video && f.audio && f.audioUrl.isEmpty() && !f.hls) { vf = f; break; }
+            }
+            if (vf == null) {
+                for (Extractor.Fmt f : in.fmts) {
+                    if (f.url != null && f.hls) { vf = f; break; }
+                }
+            }
+        }
+        if (vf == null) {
+            for (Extractor.Fmt f : in.fmts) {
+                if (f.url != null && googlevideo(f.url) && f.video && !f.hls) {
+                    vf = f;
+                    if (af == null && !ai.isEmpty() && f.audioUrl != null && !f.audioUrl.isEmpty()) {
+                        af = new Extractor.Fmt();
+                        af.url = f.audioUrl;
+                        af.headers = f.audioHeaders;
+                    }
+                    break;
+                }
+            }
+        }
+        if (vf == null) {
+            for (Extractor.Fmt f : in.fmts) {
+                if (f.url != null && googlevideo(f.url) && !f.hls) { vf = f; break; }
+            }
+        }
+        if (vf == null) return null;
+        String na = vf.hls ? null : (af != null ? af.url : (vf.audioUrl != null && !vf.audioUrl.isEmpty() ? vf.audioUrl : null));
+        String nah = af != null ? (af.headers == null ? "" : af.headers) : (vf.audioHeaders == null ? "" : vf.audioHeaders);
+        String cl = vf.client != null && !vf.client.isEmpty() ? vf.client : (in.client == null ? "" : in.client);
+        return new Fresh(vf.url, vf.headers == null ? "" : vf.headers, na, nah, cl, vf.hls);
+    }
+
+    private static String skipCsv(java.util.Set<String> skipClients) {
+        if (skipClients == null || skipClients.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder();
+        for (String s : skipClients) {
+            String n = s == null ? "" : s.replace("yt-dlp:", "").replace("page:", "");
+            if (n.contains(":")) n = n.substring(0, n.indexOf(':'));
+            if (n.equalsIgnoreCase("TVHTML5_SIMPLY_EMBEDDED_PLAYER")) n = "tv_simply";
+            else if (n.equalsIgnoreCase("WEB_EMBEDDED_PLAYER")) n = "web_embedded";
+            else n = n.toLowerCase(java.util.Locale.US);
+            if (!n.isEmpty()) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(n);
+            }
+        }
+        return sb.length() > 0 ? sb.toString() : null;
+    }
+
+    /** Resolve fresh links while rotating away from failed clients, verifying the failed byte offset, and falling back to yt-dlp. */
+    static Fresh freshFor(Context ctx, String page, String vUrl, String aUrl, long verifyAt, java.util.Set<String> skipClients, boolean allowHls) {
+        if (page == null || page.isEmpty()) return null;
+        if (ctx != null) { APP = ctx.getApplicationContext(); PoToken.warm(APP); }
+        String vi = itag(vUrl), ai = aUrl == null || aUrl.isEmpty() ? "" : itag(aUrl);
+        Fresh fallback = null;
+
+        // 1. Built-in Extractor with PO-token minting, client rotation, and byte-range verification.
+        try {
+            Extractor.Info in = Extractor.resolveYouTube(page, skipClients, verifyAt);
+            Fresh fr = pickMatch(in, vi, ai, allowHls);
+            if (fr != null) {
+                if (fr.hls || checkOffset(fr.url, fr.headers, verifyAt)) return fr;
+                fallback = fr;
+            }
+        } catch (Throwable ignored) { }
+
+        // 2. Fallback to yt-dlp (Chaquopy) with client rotation (and optional HLS manifest on final retry).
+        Context c = ctx != null ? ctx.getApplicationContext() : APP;
+        if (c != null) {
+            try {
+                Extractor.Info pyIn = PyEngine.probe(c, page, skipCsv(skipClients), allowHls);
+                Fresh fr = pickMatch(pyIn, vi, ai, allowHls);
+                if (fr != null) {
+                    if (fr.hls || checkOffset(fr.url, fr.headers, verifyAt)) return fr;
+                    if (fallback == null) fallback = fr;
+                }
+            } catch (Throwable ignored) { }
+        }
+        return fallback;
     }
 
     /**
      * Resolve fresh links (matching itag first, then closest matching video/audio stream) together with the winning client's headers.
      */
     static Fresh fresh(String page, String vUrl, String aUrl) {
-        if (page == null || page.isEmpty()) return null;
-        try {
-            Extractor.Info in = Extractor.resolve(page);
-            if (in == null || in.fmts.isEmpty()) return null;
-            String vi = itag(vUrl), ai = aUrl == null || aUrl.isEmpty() ? "" : itag(aUrl);
-            Extractor.Fmt vf = null, af = null;
-            for (Extractor.Fmt f : in.fmts) {
-                if (f.url != null && googlevideo(f.url) && !vi.isEmpty() && itag(f.url).equals(vi) && vf == null) vf = f;
-                if (!ai.isEmpty() && af == null) {
-                    if (f.audioUrl != null && !f.audioUrl.isEmpty() && itag(f.audioUrl).equals(ai)) {
-                        af = new Extractor.Fmt();
-                        af.url = f.audioUrl;
-                        af.headers = f.audioHeaders;
-                    } else if (f.url != null && itag(f.url).equals(ai)) af = f;
-                }
-            }
-            if (vf == null) {
-                for (Extractor.Fmt f : in.fmts) {
-                    if (f.url != null && googlevideo(f.url) && f.video && !f.hls) {
-                        vf = f;
-                        if (af == null && !ai.isEmpty() && f.audioUrl != null && !f.audioUrl.isEmpty()) {
-                            af = new Extractor.Fmt();
-                            af.url = f.audioUrl;
-                            af.headers = f.audioHeaders;
-                        }
-                        break;
-                    }
-                }
-            }
-            if (vf == null) {
-                for (Extractor.Fmt f : in.fmts) {
-                    if (f.url != null && googlevideo(f.url) && !f.hls) { vf = f; break; }
-                }
-            }
-            if (vf == null) return null;
-            String na = af != null ? af.url : (vf.audioUrl != null && !vf.audioUrl.isEmpty() ? vf.audioUrl : null);
-            String nah = af != null ? (af.headers == null ? "" : af.headers) : (vf.audioHeaders == null ? "" : vf.audioHeaders);
-            return new Fresh(vf.url, vf.headers == null ? "" : vf.headers, na, nah);
-        } catch (Throwable e) {
-            return null;
-        }
+        return freshFor(APP, page, vUrl, aUrl, -1, null, false);
+    }
+
+    static boolean refresh(Item it) {
+        return refresh(it, -1, false);
     }
 
     /**
-     * YouTube's file links stop working after a while (and after a pause or when the client requires a PO token).
-     * Ask for fresh links and headers and swap them in so the download continues from where it stopped.
+     * YouTube's file links stop working after a while (or after ~1 MiB / ~55s on PO-token-gated clients).
+     * Rotate to another verified client (with PO token or yt-dlp) and swap links/headers in place.
      */
-    static boolean refresh(Item it) {
+    static boolean refresh(Item it, long failedAt, boolean markBad) {
         if (it.page == null || it.page.isEmpty() || !googlevideo(it.url)) return false;
         synchronized (it) {
-            if (System.currentTimeMillis() - it.refreshedAt < 15_000L) return true;   // another connection has just done it
-            Fresh fr = fresh(it.page, it.url, it.audioUrl);
+            if (!markBad && System.currentTimeMillis() - it.refreshedAt < 10_000L) return true;
+            if (markBad && System.currentTimeMillis() - it.refreshedAt < 5_000L) return true;
+            java.util.Set<String> bad = BAD_CLIENTS.computeIfAbsent(it.id, k -> new java.util.LinkedHashSet<>());
+            if (markBad) {
+                String cur = CUR_CLIENT.get(it.id);
+                if (cur != null && !cur.isEmpty()) bad.add(cur);
+                if (bad.size() >= 6) bad.clear(); // allow cycling once every client has been tried
+            }
+            Fresh fr = freshFor(APP, it.page, it.url, it.audioUrl, failedAt, bad, false);
             if (fr == null) return false;
             it.url = fr.url;
             if (fr.headers != null && !fr.headers.isEmpty()) it.headers = fr.headers;
@@ -120,6 +220,8 @@ final class Segmented {
                 it.audioUrl = fr.audioUrl;
                 if (fr.audioHeaders != null && !fr.audioHeaders.isEmpty()) it.audioHeaders = fr.audioHeaders;
             }
+            if (fr.client != null && !fr.client.isEmpty()) CUR_CLIENT.put(it.id, fr.client);
+            USE_QUERY_RANGE.remove(it.id);
             it.refreshedAt = System.currentTimeMillis();
             return true;
         }
@@ -131,9 +233,20 @@ final class Segmented {
         return fr == null ? null : new String[]{fr.url, fr.audioUrl};
     }
 
+    static String withRangeQuery(String url, long from, long to) {
+        String p = "range=" + from + "-" + to;
+        if (url.contains("range=")) return url.replaceAll("([?&])range=[^&]*", "$1" + p);
+        return url + (url.contains("?") ? "&" : "?") + p;
+    }
+
     static HttpURLConnection open(String url, long from, long to, int redirects, String headers) throws Exception {
+        return open(url, from, to, redirects, headers, false);
+    }
+
+    static HttpURLConnection open(String url, long from, long to, int redirects, String headers, boolean queryRange) throws Exception {
+        String reqUrl = (queryRange && from >= 0 && to >= from) ? withRangeQuery(url, from, to) : url;
         for (int i = 0; i <= redirects; i++) {
-            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+            HttpURLConnection c = (HttpURLConnection) new URL(reqUrl).openConnection();
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(20000);
             c.setReadTimeout(30000);
@@ -145,10 +258,10 @@ final class Segmented {
                     if (colon > 0) c.setRequestProperty(line.substring(0, colon).trim(), line.substring(colon + 1).trim());
                 }
             }
-            if (from >= 0) c.setRequestProperty("Range", "bytes=" + from + "-" + (to >= 0 ? to : ""));
+            if (from >= 0 && !queryRange) c.setRequestProperty("Range", "bytes=" + from + "-" + (to >= 0 ? to : ""));
             int code = c.getResponseCode();
             if (code >= 300 && code < 400 && c.getHeaderField("Location") != null) {
-                url = new URL(new URL(url), c.getHeaderField("Location")).toString();
+                reqUrl = new URL(new URL(reqUrl), c.getHeaderField("Location")).toString();
                 c.disconnect();
                 continue;
             }
@@ -184,15 +297,74 @@ final class Segmented {
         } catch (Throwable ignored) { }
     }
 
+    private static boolean isYt403(Throwable e) {
+        String m = e == null ? "" : String.valueOf(e.getMessage());
+        return m.contains("(403)") || m.contains(" 403") || m.contains("HTTP 403");
+    }
+
+    private static void ensureOutput(Context ctx, Item it, String name, String mime) throws Exception {
+        if (it.uri != null && !it.uri.isEmpty()) return;
+        String safeName = (name == null || name.isEmpty() ? "download-" + System.currentTimeMillis() + ".mp4" : name).replaceAll("[\\\\/:*?\"<>|]+", "_");
+        String safeMime = (mime == null || mime.isEmpty()) ? "application/octet-stream" : mime;
+        // YouTube Downloader with "save in Gallery" on saves into the phone's media folders instead of keeping the file private to the app
+        if (it.priv && !(it.gallery && ctx.getResources().getBoolean(R.bool.is_youtube))) {
+            java.io.File dir = ctx.getExternalFilesDir("YouTube");
+            if (dir == null) dir = new java.io.File(ctx.getFilesDir(), "YouTube");
+            dir.mkdirs();
+            String base = safeName.replaceAll("\\.[A-Za-z0-9]{1,5}$", ""), ext = safeName.substring(base.length());
+            java.io.File f = new java.io.File(dir, safeName);
+            for (int k = 1; f.exists(); k++) f = new java.io.File(dir, base + " (" + k + ")" + ext);
+            f.createNewFile();
+            it.name = f.getName();
+            it.mime = safeMime;
+            it.uri = Uri.fromFile(f).toString();
+        } else {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+            v.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+            Object[] tg = Gallery.target(ctx, safeMime, it.gallery);
+            v.put(MediaStore.Downloads.RELATIVE_PATH, (String) tg[1]);
+            v.put(MediaStore.Downloads.IS_PENDING, 1);
+            Uri out = ctx.getContentResolver().insert((Uri) tg[0], v);
+            if (out == null) throw new Exception("Cannot create the file in Downloads");
+            it.name = safeName;
+            it.mime = safeMime;
+            it.uri = out.toString();
+        }
+    }
+
     /** Ask the server for size and Range support, create the file in Downloads and split it into segments. */
     private static void prepare(Context ctx, Item it) throws Exception {
-        HttpURLConnection probe = open(it.url, 0, 0, 8, it.headers);
+        APP = ctx.getApplicationContext();
+        PoToken.warm(APP);
+        boolean yt = googlevideo(it.url);
+        boolean qRange = false;
+        HttpURLConnection probe = open(it.url, 0, 0, 8, it.headers, false);
         int code = probe.getResponseCode();
-        if (code == 403 && googlevideo(it.url) && it.page != null && !it.page.isEmpty()) {
+        if (code == 403 && yt) {
             probe.disconnect();
-            if (refresh(it)) {
-                probe = open(it.url, 0, 0, 8, it.headers);
+            probe = open(it.url, 0, 0, 8, it.headers, true);
+            code = probe.getResponseCode();
+            if (code == 206 || code == 200) {
+                qRange = true;
+                USE_QUERY_RANGE.put(it.id, true);
+            }
+        }
+        if (code == 403 && yt && it.page != null && !it.page.isEmpty()) {
+            for (int r = 0; r < 2 && code == 403; r++) {
+                probe.disconnect();
+                if (!refresh(it, 0, true)) break;
+                probe = open(it.url, 0, 0, 8, it.headers, false);
                 code = probe.getResponseCode();
+                if (code == 403) {
+                    probe.disconnect();
+                    probe = open(it.url, 0, 0, 8, it.headers, true);
+                    code = probe.getResponseCode();
+                    if (code == 206 || code == 200) {
+                        qRange = true;
+                        USE_QUERY_RANGE.put(it.id, true);
+                    }
+                }
             }
         }
         long total = -1;
@@ -206,6 +378,10 @@ final class Segmented {
             total = probe.getContentLengthLong();
         } else {
             probe.disconnect();
+            if (code == 403 && yt) {
+                java.util.Set<String> tried = BAD_CLIENTS.get(it.id);
+                throw new Exception("YouTube refused the download (403) [tried=" + (tried == null ? "none" : tried) + ", po=" + PoToken.status() + "]");
+            }
             throw new Exception(code == 403 ? "The site refused the download (403)" : code == 404 ? "File not found (404)" : "Server answered " + code);
         }
         String name = (it.name.isEmpty() ? nameFrom(probe, it.url) : it.name).replaceAll("[\\\\/:*?\"<>|]+", "_");
@@ -215,7 +391,7 @@ final class Segmented {
         if (mime.startsWith("text/html")) throw new Exception("This link is a web page, not a file");
 
         int workers = (ranges && total > 1_000_000) ? Math.max(1, Math.min(32, it.connections)) : 1;
-        if (googlevideo(it.url)) workers = Math.min(workers, 3); // YouTube answers 403 when many connections pull one stream
+        if (yt) workers = Math.min(workers, 2); // YouTube answers 403 when many connections pull one stream
         // many small pieces shared by the connections: when one connection is slow the others take over, so the end of the file does not wait for a straggler
         int n = workers > 1 ? (int) Math.max(workers, Math.min(64, total / (3L << 20))) : 1;
         it.resumable = ranges;
@@ -227,7 +403,7 @@ final class Segmented {
         it.auxTotal = 0;
         if (!it.audioUrl.isEmpty()) {
             try {
-                HttpURLConnection ap = open(it.audioUrl, 0, 0, 8, it.audioHeaders);
+                HttpURLConnection ap = open(it.audioUrl, 0, 0, 8, it.audioHeaders, qRange);
                 String ar = ap.getHeaderField("Content-Range");
                 if (ar != null && ar.contains("/")) it.auxTotal = Long.parseLong(ar.substring(ar.indexOf('/') + 1).trim());
                 ap.disconnect();
@@ -235,28 +411,7 @@ final class Segmented {
             if (it.auxTotal > 0 && total > 0) it.total = total + it.auxTotal;
         }
 
-        // YouTube Downloader with "save in Gallery" on saves into the phone's media folders instead of keeping the file private to the app
-        if (it.priv && !(it.gallery && ctx.getResources().getBoolean(R.bool.is_youtube))) {
-            java.io.File dir = ctx.getExternalFilesDir("YouTube");
-            if (dir == null) dir = new java.io.File(ctx.getFilesDir(), "YouTube");
-            dir.mkdirs();
-            String base = name.replaceAll("\\.[A-Za-z0-9]{1,5}$", ""), ext = name.substring(base.length());
-            java.io.File f = new java.io.File(dir, name);
-            for (int k = 1; f.exists(); k++) f = new java.io.File(dir, base + " (" + k + ")" + ext);
-            f.createNewFile();
-            it.name = f.getName();
-            it.uri = Uri.fromFile(f).toString();
-        } else {
-            ContentValues v = new ContentValues();
-            v.put(MediaStore.Downloads.DISPLAY_NAME, name);
-            v.put(MediaStore.Downloads.MIME_TYPE, mime);
-            Object[] tg = Gallery.target(ctx, mime, it.gallery);
-            v.put(MediaStore.Downloads.RELATIVE_PATH, (String) tg[1]);
-            v.put(MediaStore.Downloads.IS_PENDING, 1);
-            Uri out = ctx.getContentResolver().insert((Uri) tg[0], v);
-            if (out == null) throw new Exception("Cannot create the file in Downloads");
-            it.uri = out.toString();
-        }
+        ensureOutput(ctx, it, name, mime);
 
         long[] s = new long[n], e = new long[n];
         long seg = ranges ? (total + n - 1) / n : 0;
@@ -272,15 +427,104 @@ final class Segmented {
         it.singleDone = 0;
     }
 
+    /** Fallback to yt-dlp's own chunked downloader when direct HTTP stays 403 across player clients (matching Windows behavior). */
+    private static void runYtdlpFallback(Context ctx, Item it) throws Exception {
+        if (it.page == null || it.page.isEmpty()) throw new Exception("YouTube refused the download (403)");
+        it.phase = "Using backup downloader…";
+        it.stop = false;
+        ensureOutput(ctx, it, it.name, it.mime.isEmpty() ? "video/mp4" : it.mime);
+        final java.io.File vf = new java.io.File(ctx.getCacheDir(), "yv" + it.id + ".bin");
+        final java.io.File af = Merger.audioFile(ctx, it);
+        final long startAux = Math.max(0, it.auxDone);
+        final long startVideoFloor = Math.max(0, it.done() - startAux);
+        // Switch Item.done() to singleDone + auxDone so progress never jumps backward while yt-dlp fetches
+        it.resumable = false;
+        it.segStart = new long[]{0};
+        it.segEnd = new long[]{Long.MAX_VALUE};
+        it.segPos = new AtomicLongArray(new long[]{0});
+        it.singleDone = startVideoFloor;
+        try {
+            final long knownAuxTotal = Math.max(0, it.auxTotal);
+            PyEngine.ProgressCb vcb = (dl, tot) -> {
+                if (it.stop || it.cancel) return false;
+                if (dl > it.singleDone) it.singleDone = dl;
+                if (tot > 0 && it.total < tot + knownAuxTotal) it.total = tot + knownAuxTotal;
+                return true;
+            };
+            String vPath = PyEngine.downloadStream(ctx, it.page, vf.getAbsolutePath(), itag(it.url), false, null, vcb);
+            if (vPath == null || !vf.exists() || vf.length() == 0) throw new Exception("Backup downloader returned an empty video file");
+            if (it.stop || it.cancel) throw new Exception("stopped");
+
+            if (!it.audioUrl.isEmpty() && !(it.audioReady && af.exists() && af.length() > 0)) {
+                PyEngine.ProgressCb acb = (dl, tot) -> {
+                    if (it.stop || it.cancel) return false;
+                    if (dl > it.auxDone) it.auxDone = dl;
+                    if (tot > 0) it.auxTotal = tot;
+                    return true;
+                };
+                String aPath = PyEngine.downloadStream(ctx, it.page, af.getAbsolutePath(), itag(it.audioUrl), true, null, acb);
+                if (aPath != null && af.exists() && af.length() > 0) it.audioReady = true;
+            }
+            if (it.stop || it.cancel) throw new Exception("stopped");
+
+            ContentResolver cr = ctx.getContentResolver();
+            Uri uri = Uri.parse(it.uri);
+            try (InputStream in = new java.io.FileInputStream(vf); java.io.OutputStream os = cr.openOutputStream(uri, "wt")) {
+                if (os == null) throw new Exception("Cannot open the file for writing");
+                byte[] b = new byte[1 << 20];
+                int r;
+                while ((r = in.read(b)) > 0) os.write(b, 0, r);
+            }
+            if (!it.audioUrl.isEmpty() && it.audioReady && af.exists() && af.length() > 0) {
+                it.phase = "Finishing…";
+                try {
+                    Merger.merge(ctx, it);
+                    it.audioUrl = "";
+                    it.error = "";
+                } catch (Throwable e) {
+                    it.error = "Saved without sound (could not merge the audio track)";
+                } finally {
+                    it.phase = "";
+                }
+            }
+            if (!"file".equals(uri.getScheme())) {
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Downloads.IS_PENDING, 0);
+                cr.update(uri, done, null, null);
+                if (!Gallery.on(ctx)) Gallery.apply(ctx);
+            }
+            try (ParcelFileDescriptor sp = cr.openFileDescriptor(uri, "r")) { if (sp != null && sp.getStatSize() > 0) it.total = sp.getStatSize(); } catch (Throwable ignored) { }
+            it.auxDone = 0;
+            it.error = "";
+            it.state = Item.DONE;
+            it.finishedAt = System.currentTimeMillis();
+        } finally {
+            vf.delete();
+        }
+    }
+
     static void run(Context ctx, Item it) {
+        APP = ctx.getApplicationContext();
+        PoToken.warm(APP);
         ContentResolver cr = ctx.getContentResolver();
         it.stop = false;
         it.cancel = false;
         it.error = "";
         it.state = Item.DOWNLOADING;
         try {
-            if (it.segStart == null || it.uri.isEmpty()) prepare(ctx, it);
-            else if (googlevideo(it.url)) refresh(it);   // a download that was paused or interrupted: start with fresh links, then go on from the same place
+            if (it.segStart == null || it.uri.isEmpty()) {
+                try {
+                    prepare(ctx, it);
+                } catch (Throwable pe) {
+                    if (!it.cancel && !it.stop && googlevideo(it.url) && isYt403(pe) && it.page != null && !it.page.isEmpty()) {
+                        runYtdlpFallback(ctx, it);
+                        return;
+                    }
+                    throw pe;
+                }
+            } else if (googlevideo(it.url)) {
+                refresh(it);   // a download that was paused or interrupted: start with fresh links, then go on from the same place
+            }
             if (!it.resumable) {
                 // a server without ranges can only start over
                 for (int i = 0; i < it.segPos.length(); i++) it.segPos.set(i, it.segStart[i]);
@@ -328,6 +572,8 @@ final class Segmented {
             if (it.cancel) {
                 drop(ctx, it.uri);
                 it.state = Item.CANCELED;
+            } else if (failure[0] != null && !it.cancel && googlevideo(it.url) && isYt403(failure[0]) && it.page != null && !it.page.isEmpty()) {
+                runYtdlpFallback(ctx, it);
             } else if (failure[0] != null) {
                 it.error = String.valueOf(failure[0].getMessage());
                 it.state = Item.ERROR;
@@ -361,12 +607,17 @@ final class Segmented {
             if (it.cancel) {
                 drop(ctx, it.uri);
                 it.state = Item.CANCELED;
+            } else if (it.stop && "stopped".equals(e.getMessage())) {
+                it.state = Item.PAUSED;
             } else {
                 it.error = String.valueOf(e.getMessage());
                 it.state = Item.ERROR;
             }
         } finally {
             it.phase = "";
+            BAD_CLIENTS.remove(it.id);
+            CUR_CLIENT.remove(it.id);
+            USE_QUERY_RANGE.remove(it.id);
         }
     }
 
@@ -377,37 +628,53 @@ final class Segmented {
         int attempts = 0;
         final byte[] buf = new byte[64 * 1024];
         final int segs = Math.max(1, workers);
+        long chunk = 2L * 1024 * 1024; // small bounded requests avoid GVS 403 thresholds on large streams
+        boolean triedSmall = false, triedQuery = false;
         long stallSince = 0, lastRef = 0;
         while (!it.stop && (!ranged || pos <= end)) {
             final long startPos = pos;
+            final boolean yt = googlevideo(it.url);
+            final long reqEnd = ranged ? (yt ? Math.min(end, pos + chunk - 1) : end) : -1;
+            final boolean useQuery = yt && Boolean.TRUE.equals(USE_QUERY_RANGE.get(it.id));
             try {
-                HttpURLConnection c = open(it.url, ranged ? pos : -1, ranged ? end : -1, 8, it.headers);
+                HttpURLConnection c = open(it.url, ranged ? pos : -1, reqEnd, 8, it.headers, useQuery);
                 int code = c.getResponseCode();
                 if (ranged && code != 206) {
                     c.disconnect();
-                    if (code == 403 && googlevideo(it.url)) {
-                        // Refresh promptly on 403 (a link from a PO-token-gated client won't recover by waiting).
+                    if (code == 403 && yt) {
+                        if (!triedSmall && chunk > 512L * 1024) {
+                            triedSmall = true;
+                            chunk = 512L * 1024;
+                            continue;
+                        }
+                        if (!triedQuery && !Boolean.TRUE.equals(USE_QUERY_RANGE.get(it.id))) {
+                            triedQuery = true;
+                            USE_QUERY_RANGE.put(it.id, true);
+                            continue;
+                        }
+                        // Rotate client / mint PO token promptly (a link from a gated client won't recover by waiting).
                         long nowMs = System.currentTimeMillis();
                         if (stallSince == 0) stallSince = nowMs;
-                        if (nowMs - stallSince < 90_000L) {
+                        if (nowMs - stallSince < 75_000L) {
                             it.phase = "Refreshing link…";
-                            if (nowMs - lastRef > 15_000L) {
+                            if (nowMs - lastRef > 8_000L) {
                                 lastRef = nowMs;
-                                refresh(it);
+                                if (refresh(it, pos, true)) {
+                                    triedQuery = false;
+                                }
                             }
                             for (int w = 0; w < 8 && !it.stop; w++) Thread.sleep(250);
                             continue;
                         }
+                        java.util.Set<String> tried = BAD_CLIENTS.get(it.id);
+                        throw new Exception("YouTube refused the download (403) at " + (pos >> 20) + " of " + (it.total > 0 ? (it.total >> 20) + " MB" : "?") + " [tried=" + (tried == null ? "none" : tried) + ", po=" + PoToken.status() + "]");
                     }
                     throw new Exception("YouTube refused the download (" + code + ") at " + (pos >> 20) + " of " + (it.total > 0 ? (it.total >> 20) + " MB" : "?"));
                 }
                 if (code != 200 && code != 206) throw new Exception("Server answered " + code);
-                stallSince = 0;
-                if ("Waiting for YouTube…".equals(it.phase) || "Refreshing link…".equals(it.phase)) it.phase = "";
                 long before = pos;
                 final long t0 = System.nanoTime();
                 long sent = 0;
-                final boolean yt = googlevideo(it.url);
                 long winT = System.nanoTime(), winB = 0;
                 try (InputStream in = c.getInputStream()) {
                     int r;
@@ -433,10 +700,15 @@ final class Segmented {
                     }
                 }
                 c.disconnect();
-                if (pos > before) attempts = 0;
+                if (pos > before) {
+                    attempts = 0;
+                    stallSince = 0;
+                    if ("Waiting for YouTube…".equals(it.phase) || "Refreshing link…".equals(it.phase)) it.phase = "";
+                }
                 if (it.stop) return;
                 if (!ranged) return;        // the whole file arrived
                 if (pos > end) return;
+                if (reqEnd < end && pos > reqEnd) continue; // sub-chunk finished cleanly, fetch next chunk
                 throw new Exception("Connection ended early");
             } catch (Exception e) {
                 if (it.stop) return;

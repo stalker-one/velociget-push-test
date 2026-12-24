@@ -36,10 +36,11 @@ def _s(v):
     return v if isinstance(v, str) else ""
 
 
-def probe(url, cookiefile=None, upd=None):
+def probe(url, cookiefile=None, upd=None, skip_clients=None, include_hls=False):
     _load(upd)
     import yt_dlp
 
+    skip_set = set(c.strip().lower() for c in (skip_clients.split(",") if isinstance(skip_clients, str) else (skip_clients or [])) if c and c.strip())
     opts = {
         "quiet": True,
         "no_warnings": True,
@@ -47,7 +48,7 @@ def probe(url, cookiefile=None, upd=None):
         "noplaylist": True,
         "socket_timeout": 25,
         "source_address": "0.0.0.0",  # IPv4 only: some mobile networks stall on IPv6
-        "extractor_args": {"youtube": {"skip": ["hls", "dash", "translated_subs"]}},
+        "extractor_args": {"youtube": {"skip": ["translated_subs"] if include_hls else ["hls", "dash", "translated_subs"]}},
         "extractor_retries": 1,
         "ignoreconfig": True,
         "cachedir": False,
@@ -56,16 +57,20 @@ def probe(url, cookiefile=None, upd=None):
     if cookiefile and os.path.exists(cookiefile):
         opts["cookiefile"] = cookiefile
 
-    # Prefer YouTube player clients that do not require a PO token before falling back to others.
     info = None
     ydl = None
+    win_client = ""
     last = None
     yt = "youtube.com" in url or "youtu.be" in url
-    sets = [["android_vr"], ["tv_simply"], ["web_embedded"], ["tv"], ["mweb"], ["ios"], None] if yt else [None]
+    all_sets = [["tv_simply"], ["web_embedded"], ["android_vr"], ["mweb"], ["tv"], ["ios"], None] if yt else [None]
+    sets = [s for s in all_sets if not s or s[0].lower() not in skip_set]
+    if not sets:
+        sets = all_sets
     for cl in sets:
         o = dict(opts)
         if cl:
-            o["extractor_args"] = {"youtube": {"skip": ["hls", "translated_subs"], "player_client": cl}}
+            ea_skip = ["translated_subs"] if include_hls else ["hls", "translated_subs"]
+            o["extractor_args"] = {"youtube": {"skip": ea_skip, "player_client": cl}}
         ydl0 = yt_dlp.YoutubeDL(o)
         try:
             cand = ydl0.extract_info(url, download=False)
@@ -83,6 +88,7 @@ def probe(url, cookiefile=None, upd=None):
                 if has_stream or not yt:
                     info = target
                     ydl = ydl0
+                    win_client = cl[0] if cl else "default"
                     break
             ydl0.close()
         except Exception as e:  # noqa: BLE001
@@ -152,6 +158,7 @@ def probe(url, cookiefile=None, upd=None):
             "thumb": _s(info.get("thumbnail")),
             "dur": info.get("duration") or 0,
             "page": _s(info.get("webpage_url")),
+            "client": win_client,
             "fmts": fmts,
         })
     finally:
@@ -159,6 +166,81 @@ def probe(url, cookiefile=None, upd=None):
             ydl.close()
         except Exception:
             pass
+
+
+def download_stream(url, out_path, fmt_id=None, is_audio=False, cookiefile=None, upd=None, skip_clients=None, progress_cb=None):
+    """Fallback downloader using yt-dlp's own chunked/retry engine across player clients (matching Windows behavior)."""
+    _load(upd)
+    import yt_dlp
+
+    skip_set = set(c.strip().lower() for c in (skip_clients.split(",") if isinstance(skip_clients, str) else (skip_clients or [])) if c and c.strip())
+    yt = "youtube.com" in url or "youtu.be" in url
+    all_sets = [["tv_simply"], ["web_embedded"], ["android_vr"], ["mweb"], ["tv"], ["ios"], None] if yt else [None]
+    sets = [s for s in all_sets if not s or s[0].lower() not in skip_set]
+    if not sets:
+        sets = all_sets
+
+    def hook(d):
+        if progress_cb is None:
+            return
+        st = d.get("status")
+        if st == "downloading":
+            dl = int(d.get("downloaded_bytes") or 0)
+            tot = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
+            keep = progress_cb.onProgress(dl, tot) if hasattr(progress_cb, "onProgress") else progress_cb(dl, tot)
+            if keep is False:
+                raise RuntimeError("__IDM_STOP__")
+
+    if is_audio:
+        selector = (f"{fmt_id}/" if fmt_id else "") + "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best"
+    else:
+        selector = (f"{fmt_id}/" if fmt_id else "") + "bestvideo[ext=mp4]/bestvideo/best[ext=mp4]/best"
+
+    last = None
+    for cl in sets:
+        o = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "socket_timeout": 25,
+            "source_address": "0.0.0.0",
+            "ignoreconfig": True,
+            "cachedir": False,
+            "format": selector,
+            "outtmpl": out_path,
+            "overwrites": True,
+            "continuedl": True,
+            "retries": 8,
+            "fragment_retries": 8,
+            "http_chunk_size": 1048576,  # 1 MiB chunks avoid GVS range-threshold 403s
+            "progress_hooks": [hook],
+            "extractor_retries": 1,
+        }
+        if cookiefile and os.path.exists(cookiefile):
+            o["cookiefile"] = cookiefile
+        if cl:
+            o["extractor_args"] = {"youtube": {"player_client": cl}}
+        ydl = yt_dlp.YoutubeDL(o)
+        try:
+            ydl.download([url])
+            if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+                return out_path
+        except Exception as e:  # noqa: BLE001
+            if "__IDM_STOP__" in str(e):
+                raise
+            last = e
+            try:
+                part = out_path + ".part"
+                if os.path.exists(part):
+                    os.remove(part)
+            except Exception:
+                pass
+        finally:
+            try:
+                ydl.close()
+            except Exception:
+                pass
+    raise last if last else Exception("yt-dlp could not download the stream")
 
 
 def playlist(url, cookiefile=None, upd=None):

@@ -39,6 +39,7 @@ public class PlayerView extends SurfaceView {
     private ExoPlayer ex;
     private int vw, vh, mode;
     public String audioSlave;   // optional separate audio stream (video-only + audio-only pairs)
+    public Map<String, String> audioSlaveHeaders;
     private Runnable readyCb, errorCb, endCb;
     private boolean readyFired;
     private Uri subtitleUri;
@@ -176,8 +177,9 @@ public class PlayerView extends SurfaceView {
                             androidx.media3.datasource.DataSpec ds = ((androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) e.getCause()).dataSpec;
                             lastError += " at " + (ds.position >> 20) + " MB" + (ds.uri.getQueryParameter("range") != null ? " (range " + ds.uri.getQueryParameter("range") + ")" : "");
                         }
+                        boolean httpErr = e.getCause() instanceof androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException;
                         // a hardware decoder that refuses a file (4K / 1440p H.264 / HEVC, or still busy after the previous video): try once more with FFmpeg
-                        if (!swVideo && restartsLeft > 0 && lastUri != null) {
+                        if (!httpErr && !swVideo && restartsLeft > 0 && lastUri != null) {
                             restartsLeft--;
                             final Uri u2 = lastUri; final Map<String, String> h2 = lastH; final Runnable r2 = readyCb, e2 = errorCb;
                             final int at = Math.max(0, lastPos);
@@ -195,8 +197,19 @@ public class PlayerView extends SurfaceView {
 
             MediaItem item = MediaItem.fromUri(u);
             if (audioSlave != null && !audioSlave.isEmpty()) {
+                DataSource.Factory adf = df;
+                if (audioSlaveHeaders != null && !audioSlaveHeaders.isEmpty()) {
+                    DefaultHttpDataSource.Factory ahttp = new DefaultHttpDataSource.Factory()
+                            .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15000).setReadTimeoutMs(25000);
+                    Map<String, String> acopy = new HashMap<>(audioSlaveHeaders);
+                    String aua = null;
+                    for (String k : new ArrayList<>(acopy.keySet())) if (k.equalsIgnoreCase("User-Agent")) aua = acopy.remove(k);
+                    if (aua != null) ahttp.setUserAgent(aua);
+                    ahttp.setDefaultRequestProperties(acopy);
+                    adf = YtChunked.wrap(new DefaultDataSource.Factory(c, ahttp));
+                }
                 MediaSource v = msf.createMediaSource(item);
-                MediaSource a = new ProgressiveMediaSource.Factory(df).createMediaSource(MediaItem.fromUri(Uri.parse(audioSlave)));
+                MediaSource a = new ProgressiveMediaSource.Factory(adf).createMediaSource(MediaItem.fromUri(Uri.parse(audioSlave)));
                 ex.setMediaSource(new MergingMediaSource(v, a));
             } else {
                 ex.setMediaSource(msf.createMediaSource(item)); // the source of this video, with its own headers

@@ -19,7 +19,8 @@ import java.util.Map;
  */
 @UnstableApi
 final class YtChunked implements DataSource {
-    private static final long CHUNK = 8L * 1024 * 1024;
+    private static final long CHUNK = 2L * 1024 * 1024;
+    private static final long SMALL_CHUNK = 512L * 1024;
 
     static boolean applies(Uri u) {
         String h = u == null ? null : u.getHost();
@@ -40,6 +41,8 @@ final class YtChunked implements DataSource {
     private long end = C.LENGTH_UNSET; // absolute end (exclusive) when known
     private long chunkLeft;  // bytes still expected from the open piece
     private long chunkAsked;
+    private long curChunk = CHUNK;
+    private boolean useQueryRange;
     private boolean opened;
 
     private YtChunked(DataSource upstream, DataSource.Factory plain) { this.upstream = upstream; this.plain = plain; }
@@ -53,6 +56,8 @@ final class YtChunked implements DataSource {
         base = ds.uri;
         pos = ds.position;
         end = C.LENGTH_UNSET;
+        curChunk = CHUNK;
+        useQueryRange = false;
         long clen = -1;
         try { String c = base.getQueryParameter("clen"); if (c != null) clen = Long.parseLong(c); } catch (Exception ignored) { }
         if (ds.length != C.LENGTH_UNSET) end = pos + ds.length;
@@ -62,26 +67,54 @@ final class YtChunked implements DataSource {
         return end == C.LENGTH_UNSET ? C.LENGTH_UNSET : end - ds.position;
     }
 
+    private Uri withRange(Uri u, long from, long toInclusive) {
+        String s = u.toString();
+        String p = "range=" + from + "-" + toInclusive;
+        if (u.getQueryParameter("range") != null) {
+            return Uri.parse(s.replaceAll("([?&])range=[^&]*", "$1" + p));
+        }
+        return Uri.parse(s + (s.contains("?") ? "&" : "?") + p);
+    }
+
     private void openPiece() throws IOException {
-        long ask = end == C.LENGTH_UNSET ? CHUNK : Math.min(CHUNK, end - pos);
-        // Use a standard Range header. Fail fast on 403 (especially at byte 0) so the player can fetch a fresh link immediately.
-        DataSpec piece = new DataSpec.Builder().setUri(base).setPosition(pos).setLength(ask).setFlags(spec.flags)
-                .setHttpRequestHeaders(spec.httpRequestHeaders).setKey(spec.key).build();
-        int maxTries = pos == 0 ? 1 : 3;
-        int tries = 0;
+        int step = 0;
         while (true) {
+            long ask = end == C.LENGTH_UNSET ? curChunk : Math.min(curChunk, end - pos);
+            if (ask <= 0) { opened = false; return; }
+            DataSpec piece;
+            if (useQueryRange) {
+                Uri ru = withRange(base, pos, pos + ask - 1);
+                piece = new DataSpec.Builder().setUri(ru).setPosition(0).setLength(C.LENGTH_UNSET).setFlags(spec.flags)
+                        .setHttpRequestHeaders(spec.httpRequestHeaders).setKey(spec.key).build();
+            } else {
+                piece = new DataSpec.Builder().setUri(base).setPosition(pos).setLength(ask).setFlags(spec.flags)
+                        .setHttpRequestHeaders(spec.httpRequestHeaders).setKey(spec.key).build();
+            }
             try {
                 upstream.open(piece);
-                break;
+                chunkAsked = ask;
+                chunkLeft = ask;
+                opened = true;
+                return;
             } catch (androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException e) {
                 try { upstream.close(); } catch (IOException ignored) { }
-                if (e.responseCode != 403 || ++tries > maxTries) throw e;
-                try { Thread.sleep(pos == 0 ? 400 : 1000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new java.io.InterruptedIOException(); }
+                if (e.responseCode != 403) throw e;
+                // Step down to smaller chunk, then try YouTube's range= query parameter once before failing so the player refreshes promptly.
+                if (step == 0 && curChunk > SMALL_CHUNK) {
+                    curChunk = SMALL_CHUNK;
+                    step++;
+                } else if (step <= 1 && !useQueryRange) {
+                    useQueryRange = true;
+                    curChunk = SMALL_CHUNK;
+                    step = 2;
+                } else if (step == 2 && pos > 0) {
+                    step = 3;
+                    try { Thread.sleep(600); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new java.io.InterruptedIOException(); }
+                } else {
+                    throw e;
+                }
             }
         }
-        chunkAsked = ask;
-        chunkLeft = ask;
-        opened = true;
     }
 
     @Override public int read(byte[] buf, int off, int len) throws IOException {

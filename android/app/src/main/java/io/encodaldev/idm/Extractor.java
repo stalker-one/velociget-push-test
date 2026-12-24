@@ -35,6 +35,7 @@ final class Extractor {
 
     static final class Fmt {
         String label = "", detail = "", url = "", ext = "", mime = "", headers = "", name = "", audioUrl = "", audioHeaders = "";
+        String client = "";
         long size = -1;
         int rank;
         boolean video, audio, hls, dflt;
@@ -44,6 +45,7 @@ final class Extractor {
 
     static final class Info {
         String url = "", site = "", title = "", desc = "", thumb = "", uploader = "", note = "", thumbReferer = "";
+        String client = "";
         long duration;
         boolean direct;
         boolean resumable;
@@ -737,61 +739,147 @@ final class Extractor {
 
     // ------------------------------------------------------------------ YouTube
 
+    /** Resolve a YouTube page while optionally skipping failed clients and verifying a specific byte offset. */
+    static Info resolveYouTube(String url, Set<String> skipClients, long verifyAt) throws Exception {
+        url = normalize(url);
+        Info in = new Info();
+        in.url = url;
+        in.site = "youtube.com";
+        youtube(url, in, skipClients, verifyAt);
+        return in;
+    }
+
+    private static final String[][] YT_CLIENTS = {
+        {"TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0", "85", "Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15", "", "", "", "0"},
+        {"WEB_EMBEDDED_PLAYER", "1.20241201.00.00", "56", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36", "", "", "", "0"},
+        {"ANDROID_VR", "1.60.19", "28", YT_UA, "Oculus", "Quest 3", "12L", "32"},
+        {"ANDROID_VR", "1.65.10", "28", "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip", "Oculus", "Quest 3", "12L", "32"},
+        {"IOS", "20.10.4", "5", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)", "Apple", "iPhone16,2", "18.3.2.22D82", "0"},
+        {"ANDROID", "19.44.38", "3", "com.google.android.youtube/19.44.38 (Linux; U; Android 14) gzip", "", "", "14", "34"},
+    };
+
+    private static String clientKey(String[] c) { return c[0] + ":" + c[1]; }
+
     private static void youtube(String url, Info in) throws Exception {
+        youtube(url, in, null, -1);
+    }
+
+    private static void youtube(String url, Info in, Set<String> skipClients, long verifyAt) throws Exception {
         String id = null;
         Matcher m = Pattern.compile("(?:v=|youtu\\.be/|shorts/|embed/|live/)([A-Za-z0-9_-]{11})").matcher(url);
         if (m.find()) id = m.group(1);
         if (id == null) throw new Exception("not a video link");
 
-        // Try clients that do not require a PO token first (ANDROID_VR, TVHTML5_SIMPLY_EMBEDDED_PLAYER, WEB_EMBEDDED_PLAYER).
-        // Only fall back to IOS/ANDROID if the PO-token-free clients return no usable streams.
-        String[][] safeClients = {
-            {"ANDROID_VR", "1.60.19", "28", YT_UA, "Oculus", "Quest 3", "12L", "32"},
-            {"ANDROID_VR", "1.65.10", "28", "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip", "Oculus", "Quest 3", "12L", "32"},
-            {"TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0", "85", "Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15", "", "", "", "0"},
-            {"WEB_EMBEDDED_PLAYER", "1.20241201.00.00", "56", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36", "", "", "", "0"},
-        };
-        String[][] fallbackClients = {
-            {"IOS", "19.45.4", "5", "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)", "Apple", "iPhone16,2", "18.1.0.22B83", "0"},
-            {"ANDROID", "19.44.38", "3", "com.google.android.youtube/19.44.38 (Linux; U; Android 14) gzip", "", "", "14", "34"},
-        };
-        Object[] best = askAll(safeClients, id, VISITOR);
-        if (best == null || (Integer) best[2] <= 0) {
-            Object[] again = askAll(safeClients, id, visitor(true));
-            if (again != null && (best == null || (Integer) again[2] > (Integer) best[2])) best = again;
+        String vd = visitor(false);
+        // Build ordered candidate list, excluding any client that just returned 403.
+        List<String[]> cands = new ArrayList<>();
+        for (String[] c : YT_CLIENTS) {
+            if (skipClients != null && (skipClients.contains(clientKey(c)) || skipClients.contains(c[0]))) continue;
+            cands.add(c);
         }
-        if (best == null || (Integer) best[2] <= 0) {
-            Object[] fb = askAll(fallbackClients, id, VISITOR);
-            if (fb != null && (best == null || (Integer) fb[2] > (Integer) best[2])) best = fb;
+        if (cands.isEmpty()) Collections.addAll(cands, YT_CLIENTS);
+
+        // Try each candidate client; verify a real byte range past the ~1 MiB / ~55s cliff and apply a PO token if needed.
+        Info bestInfo = null;
+        int bestOkScore = -1;
+        StringBuilder tried = new StringBuilder();
+
+        // Fast parallel query first so we get JSON quickly from all candidates.
+        String[][] arr = cands.toArray(new String[0][]);
+        Object[] firstBatch = askAll(arr, id, vd);
+        List<Object[]> ordered = new ArrayList<>();
+        if (firstBatch != null && (Integer) firstBatch[2] > 0) ordered.add(firstBatch);
+
+        // Ensure we also have fallback candidates from the other client names if firstBatch is empty or fails range checks.
+        Set<String> seenNames = new LinkedHashSet<>();
+        for (Object[] o : ordered) if (o.length > 3 && o[3] != null) seenNames.add(String.valueOf(o[3]));
+
+        for (String[] c : cands) {
+            if (verifyAt < 0 && ordered.size() >= 1 && bestOkScore >= 2) break;
+            Object[] res = null;
+            if (!seenNames.contains(clientKey(c))) {
+                res = askClient(c, id, vd.isEmpty() ? visitor(true) : vd, 0);
+                if (res != null && (Integer) res[2] > 0) {
+                    ordered.add(res);
+                    seenNames.add(clientKey(c));
+                }
+            }
+            // Test all newly collected answers so far
+            while (!ordered.isEmpty()) {
+                Object[] cur = ordered.remove(0);
+                JSONObject cj = (JSONObject) cur[0];
+                String chdr = (String) cur[1];
+                String cname = cur.length > 3 && cur[3] != null ? String.valueOf(cur[3]) : "unknown";
+                Info ci = buildYoutubeInfo(id, cj, chdr, cname, in.url, in.site);
+                if (ci == null || ci.fmts.isEmpty()) continue;
+                int score = applyPot(ci, cj, id, verifyAt);
+                if (tried.length() > 0) tried.append(", ");
+                tried.append(cname.replace("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "TV").replace("WEB_EMBEDDED_PLAYER", "WEB")).append("=").append(score >= 2 ? "ok" : score == 1 ? "partial" : "403");
+                if (score > bestOkScore || (score == bestOkScore && bestInfo == null)) {
+                    bestOkScore = score;
+                    bestInfo = ci;
+                }
+                if (score >= 2) break; // passed ALL checked offsets (including verifyAt / ~15% / end)
+            }
+            if (bestOkScore >= 2) break;
         }
-        if ((best == null || (Integer) best[2] <= 0) && pageAsk != null) {
-            // last resort: the same question from inside the signed-in YouTube page
-            for (int k = 0; k < 2 && (best == null || (Integer) best[2] <= 0); k++) {
+
+        // Last resort: ask from inside the signed-in YouTube WebView (with its cookies & visitor identity).
+        if ((bestInfo == null || bestOkScore < 2) && pageAsk != null) {
+            String[] webCands = {"WEB_EMBEDDED_PLAYER", "TVHTML5_SIMPLY_EMBEDDED_PLAYER", "ANDROID_VR"};
+            for (String wn : webCands) {
+                if (bestOkScore >= 2) break;
+                String[] c = null;
+                for (String[] x : YT_CLIENTS) if (x[0].equals(wn)) { c = x; break; }
+                if (c == null) continue;
                 try {
-                    String[] c = safeClients[k];
                     JSONObject client = new JSONObject().put("clientName", c[0]).put("clientVersion", c[1]).put("hl", "en");
                     if (!c[4].isEmpty()) client.put("deviceMake", c[4]).put("deviceModel", c[5]);
-                    client.put("osName", c[0].equals("IOS") ? "iOS" : "Android").put("osVersion", c[6]);
+                    if (!c[0].startsWith("TV") && !c[0].startsWith("WEB")) client.put("osName", c[0].equals("IOS") ? "iOS" : "Android").put("osVersion", c[6]);
                     if (!c[7].equals("0")) client.put("androidSdkVersion", Integer.parseInt(c[7]));
-                    JSONObject body = new JSONObject().put("context", new JSONObject().put("client", client)).put("videoId", id).put("contentCheckOk", true).put("racyCheckOk", true);
+                    JSONObject ctx = new JSONObject().put("client", client);
+                    if (c[0].contains("EMBEDDED")) ctx.put("thirdParty", new JSONObject().put("embedUrl", "https://www.youtube.com/watch?v=" + id));
+                    JSONObject body = new JSONObject().put("context", ctx).put("videoId", id).put("contentCheckOk", true).put("racyCheckOk", true);
                     String raw = pageAsk.ask("https://m.youtube.com/youtubei/v1/player?prettyPrint=false", c[2], c[1], body.toString());
                     if (raw == null || raw.isEmpty()) continue;
                     JSONObject cand = new JSONObject(raw);
-                    JSONObject sd0 = cand.optJSONObject("streamingData");
-                    int n = 0;
-                    if (sd0 != null) for (String kk : new String[]{"formats", "adaptiveFormats"}) {
-                        JSONArray fa = sd0.optJSONArray(kk);
-                        for (int i = 0; fa != null && i < fa.length(); i++) if (!fa.getJSONObject(i).optString("url").isEmpty() && !fa.getJSONObject(i).optString("mimeType").startsWith("audio/")) n++;
-                    }
                     boolean webOrTv = c[0].contains("WEB") || c[0].startsWith("TV");
                     String sh = "User-Agent: " + c[3] + (webOrTv ? "\nOrigin: https://www.youtube.com" : "");
-                    if (n > 0) best = new Object[]{cand, sh, n};
+                    Info ci = buildYoutubeInfo(id, cand, sh, "page:" + c[0], in.url, in.site);
+                    if (ci == null || ci.fmts.isEmpty()) continue;
+                    int score = applyPot(ci, cand, id, verifyAt);
+                    if (tried.length() > 0) tried.append(", ");
+                    tried.append("page:").append(c[0].replace("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "TV").replace("WEB_EMBEDDED_PLAYER", "WEB")).append("=").append(score >= 2 ? "ok" : score == 1 ? "partial" : "403");
+                    if (score > bestOkScore) {
+                        bestOkScore = score;
+                        bestInfo = ci;
+                    }
                 } catch (Exception ignored) { }
             }
         }
-        JSONObject j = best == null ? null : (JSONObject) best[0];
-        String hdr = best == null ? "" : (String) best[1];
-        if (j == null) throw new Exception("empty answer");
+
+        if (bestInfo == null) {
+            throw new Exception("empty answer" + (tried.length() > 0 ? " (" + tried + ")" : ""));
+        }
+        in.title = bestInfo.title;
+        in.desc = bestInfo.desc;
+        in.uploader = bestInfo.uploader;
+        in.duration = bestInfo.duration;
+        in.thumb = bestInfo.thumb;
+        in.note = bestInfo.note;
+        in.client = bestInfo.client;
+        in.fmts.addAll(bestInfo.fmts);
+        if (bestOkScore <= 0 && !tried.toString().isEmpty()) {
+            potNote = (potNote.isEmpty() ? "" : potNote + " | ") + "tried: " + tried + " | po=" + PoToken.status();
+        }
+    }
+
+    private static Info buildYoutubeInfo(String id, JSONObject j, String hdr, String clientName, String pageUrl, String site) throws Exception {
+        if (j == null) return null;
+        Info in = new Info();
+        in.url = pageUrl;
+        in.site = site;
+        in.client = clientName;
 
         JSONObject vd = j.optJSONObject("videoDetails");
         if (vd != null) {
@@ -808,7 +896,7 @@ final class Extractor {
         JSONObject sd = j.optJSONObject("streamingData");
         if (sd == null) {
             in.note = ps != null && !ps.optString("reason").isEmpty() ? ps.optString("reason") : "YouTube did not return downloadable streams for this video.";
-            return;
+            return in;
         }
 
         List<Fmt> muxed = new ArrayList<>(), vids = new ArrayList<>(), auds = new ArrayList<>();
@@ -851,7 +939,25 @@ final class Extractor {
         for (Fmt a : auds) if (seen.add(a.label + a.ext)) audRows.add(a);
         in.fmts.addAll(rows);
         in.fmts.addAll(audRows);
+        String hlsUrl = sd.optString("hlsManifestUrl");
+        if (hlsUrl != null && !hlsUrl.isEmpty() && in.fmts.isEmpty()) {
+            Fmt hf = new Fmt();
+            hf.url = hlsUrl;
+            hf.headers = fileHdr;
+            hf.hls = true;
+            hf.video = true;
+            hf.audio = true;
+            hf.ext = "mp4";
+            hf.mime = "video/mp4";
+            hf.label = "Stream · HLS";
+            hf.detail = "HLS stream, saved as MP4";
+            hf.name = fileName(in.title, "mp4");
+            hf.client = clientName;
+            in.fmts.add(hf);
+        }
+        for (Fmt f : in.fmts) f.client = clientName;
         if (in.fmts.isEmpty()) in.note = "YouTube did not return downloadable streams for this video.";
+        return in;
     }
 
     // ---- proof-of-origin token: YouTube refuses (403) app-style stream links that do not carry one ----
@@ -891,72 +997,121 @@ final class Extractor {
     }
 
     /**
-     * YouTube answers 403 to some stream links part-way through a file. Instead of guessing which way of asking works, test the real link
-     * at three places in the file (near the start, a quarter in, the end) in six ways (with a token made for the video, for the visitor
-     * identity or none; with or without the Origin header), keep the way that works everywhere and put the result into potNote.
+     * Probe the stream at key byte offsets (start, ~15% / 55s mark, middle, end, and optional verifyAt).
+     * If plain headers fail with 403, try toggled Origin and BotGuard PO tokens (videoId and visitorData) and pick
+     * the first variant that succeeds everywhere. Returns 2 = all offsets OK, 1 = partial, 0 = blocked/403.
      */
-    private static void applyPot(final Info in, JSONObject answer, final String id) {
+    private static int applyPot(final Info in, JSONObject answer, final String id, final long verifyAt) {
         try {
             Fmt test = null;
             for (Fmt f : in.fmts) if (f.url != null && Segmented.googlevideo(f.url) && f.url.contains("clen=") && f.video) { test = f; break; }
             if (test == null) for (Fmt f : in.fmts) if (f.url != null && Segmented.googlevideo(f.url) && f.url.contains("clen=")) { test = f; break; }
-            if (test == null) return;
+            if (test == null) return 1;
             Matcher m = Pattern.compile("[?&]clen=(\\d+)").matcher(test.url);
             long clen = m.find() ? Long.parseLong(m.group(1)) : 0;
-            if (clen < 4_000_000L) return;                       // too small to tell: leave it
+            if (clen < 256_000L) return 2;
+
+            List<Long> offs = new ArrayList<>();
+            if (verifyAt > 0 && verifyAt < clen - 2048L) offs.add(verifyAt);
+            offs.add(0L);
+            if (clen > 2_500_000L) offs.add(Math.min(clen - 4096L, 2_000_000L)); // past the ~1 MiB cliff
+            if (clen > 4_000_000L) offs.add(Math.min(clen - 4096L, clen / 6));   // ~16% (past ~55s mark)
+            if (clen > 8_000_000L) offs.add(Math.min(clen - 4096L, clen / 2));   // 50%
+            offs.add(Math.max(0L, clen - 16_384L));                              // end
+            // Deduplicate nearby offsets
+            List<Long> uniq = new ArrayList<>();
+            for (long o : offs) {
+                boolean dup = false;
+                for (long x : uniq) if (Math.abs(x - o) < 32_768L) { dup = true; break; }
+                if (!dup) uniq.add(o);
+            }
+            offs = uniq;
+
+            final String hOrig = test.headers == null ? "" : test.headers;
+            final String hAlt = hOrig.contains("Origin:") ? noOrigin(hOrig) : (hOrig + (hOrig.isEmpty() ? "" : "\n") + "Origin: https://www.youtube.com");
+
+            // Step 1: fast check with the client's native headers first (no PO token overhead when unnecessary).
+            int plainOk = testOffsets(test.url, hOrig, offs);
+            if (plainOk == offs.size()) return 2;
+
+            // Step 2: try toggling Origin without a token.
+            int altOk = testOffsets(test.url, hAlt, offs);
+            if (altOk == offs.size()) {
+                applyPotChoice(in, "", hAlt);
+                return 2;
+            }
+
+            // Step 3: mint BotGuard PO tokens (videoId first, then visitorData) and test with both header modes.
             String vd = "";
             JSONObject rc = answer == null ? null : answer.optJSONObject("responseContext");
             if (rc != null) vd = rc.optString("visitorData");
             if (vd.isEmpty()) vd = VISITOR;
-            final String vdf = vd;
-            final Fmt t = test;
-            // places in the file to test: 2, 8, 16, 32, 48, 64, 96, 128, 192, 256 MB (when the file is that long) and the end
-            java.util.List<Long> offs = new ArrayList<>();
-            for (long mb : new long[]{2, 8, 16, 32, 48, 64, 96, 128, 192, 256}) if (mb * 1_048_576L < clen - 200_000L) offs.add(mb * 1_048_576L);
-            offs.add(clen - 70_000L);
-            java.util.concurrent.ExecutorService px = java.util.concurrent.Executors.newFixedThreadPool(8);
-            java.util.concurrent.Future<String> fv = px.submit(() -> PoToken.get(id, 6000));
-            String tokV;
-            try { tokV = fv.get(10, java.util.concurrent.TimeUnit.SECONDS); } catch (Exception e) { tokV = ""; }
-            final String[] names = {"plain+O", "plain", "token+O"};
-            final String[] pots = {"", "", tokV};
-            final boolean[] origin = {true, false, true};
-            final String hO = t.headers.contains("Origin:") ? t.headers : t.headers + "\nOrigin: https://www.youtube.com", hN = noOrigin(t.headers);
-            java.util.List<java.util.concurrent.Future<Integer>> fut = new ArrayList<>();
-            for (int v = 0; v < names.length; v++) {
-                for (final long off : offs) {
-                    final int vv = v;
-                    fut.add(px.submit(() -> (vv == 2 && pots[vv].isEmpty()) ? -1 : probeCode(withPot(t.url, pots[vv]), origin[vv] ? hO : hN, off)));
+
+            String bestPot = "";
+            String bestHdr = plainOk >= altOk ? hOrig : hAlt;
+            int bestOk = Math.max(plainOk, altOk);
+
+            String tokV = PoToken.get(id, 6500);
+            if (!tokV.isEmpty()) {
+                String uV = withPot(test.url, tokV);
+                int vOrig = testOffsets(uV, hOrig, offs);
+                if (vOrig > bestOk) { bestOk = vOrig; bestPot = tokV; bestHdr = hOrig; }
+                if (bestOk == offs.size()) { applyPotChoice(in, bestPot, bestHdr); return 2; }
+                int vAlt = testOffsets(uV, hAlt, offs);
+                if (vAlt > bestOk) { bestOk = vAlt; bestPot = tokV; bestHdr = hAlt; }
+                if (bestOk == offs.size()) { applyPotChoice(in, bestPot, bestHdr); return 2; }
+            }
+
+            if (!vd.isEmpty()) {
+                String tokD = PoToken.get(vd, 4500);
+                if (!tokD.isEmpty() && !tokD.equals(tokV)) {
+                    String uD = withPot(test.url, tokD);
+                    int dOrig = testOffsets(uD, hOrig, offs);
+                    if (dOrig > bestOk) { bestOk = dOrig; bestPot = tokD; bestHdr = hOrig; }
+                    if (bestOk == offs.size()) { applyPotChoice(in, bestPot, bestHdr); return 2; }
+                    int dAlt = testOffsets(uD, hAlt, offs);
+                    if (dAlt > bestOk) { bestOk = dAlt; bestPot = tokD; bestHdr = hAlt; }
+                    if (bestOk == offs.size()) { applyPotChoice(in, bestPot, bestHdr); return 2; }
                 }
             }
-            int best = 0, bestOk = -1;
-            StringBuilder sum = new StringBuilder();
-            sum.append(clen / 1_048_576L).append("MB ");
-            try {
-                for (int v = 0; v < names.length; v++) {
-                    int ok = 0;
-                    StringBuilder row = new StringBuilder();
-                    for (int k = 0; k < offs.size(); k++) {
-                        int code = fut.get(v * offs.size() + k).get(12, java.util.concurrent.TimeUnit.SECONDS);
-                        long mb = offs.get(k) / 1_048_576L;
-                        row.append(k > 0 ? " " : "").append(k == offs.size() - 1 ? "end" : String.valueOf(mb)).append(code == 206 || code == 200 ? "+" : code < 0 ? "-" : "=" + code);
-                        if (code == 206 || code == 200) ok++;
-                    }
-                    sum.append('\n').append(names[v]).append(": ").append(row);
-                    if (ok > bestOk) { bestOk = ok; best = v; }
-                }
-            } finally { px.shutdownNow(); }
-            potNote = sum.toString();
-            if (bestOk <= 0) return;
-            final String pick = pots[best];
-            final String hdrPick = origin[best] ? hO : hN;
-            for (Fmt f : in.fmts) {
-                f.url = withPot(f.url, pick);
-                f.audioUrl = withPot(f.audioUrl, pick);
-                if (f.headers != null && !f.headers.isEmpty()) f.headers = hdrPick;
-                if (f.audioHeaders != null && !f.audioHeaders.isEmpty()) f.audioHeaders = hdrPick;
+
+            potNote = in.client + " " + bestOk + "/" + offs.size() + " ok (po=" + PoToken.status() + ")";
+            if (bestOk > 0) {
+                applyPotChoice(in, bestPot, bestHdr);
+                return bestOk == offs.size() ? 2 : 1;
             }
-        } catch (Throwable ignored) { }
+            return 0;
+        } catch (Throwable ignored) {
+            return 1;
+        }
+    }
+
+    private static void applyPotChoice(Info in, String pot, String hdr) {
+        for (Fmt f : in.fmts) {
+            f.url = withPot(f.url, pot);
+            f.audioUrl = withPot(f.audioUrl, pot);
+            if (f.headers != null && !f.headers.isEmpty()) f.headers = hdr;
+            if (f.audioHeaders != null && !f.audioHeaders.isEmpty()) f.audioHeaders = hdr;
+        }
+    }
+
+    private static int testOffsets(String url, String headers, List<Long> offs) {
+        if (offs.isEmpty()) return 0;
+        ExecutorService px = Executors.newFixedThreadPool(Math.min(6, offs.size()));
+        List<Future<Integer>> fut = new ArrayList<>();
+        for (final long off : offs) fut.add(px.submit(() -> probeCode(url, headers, off)));
+        int ok = 0;
+        try {
+            for (Future<Integer> f : fut) {
+                try {
+                    int code = f.get(7, TimeUnit.SECONDS);
+                    if (code == 206 || code == 200) ok++;
+                } catch (Exception ignored) { }
+            }
+        } finally {
+            px.shutdownNow();
+        }
+        return ok;
     }
 
     /** What the last token attempt did, for error messages. */
@@ -994,6 +1149,7 @@ final class Extractor {
         }
         JSONObject j = null;
         String hdr = "";
+        String winClient = "";
         int bestScore = -1;
         int bestPrio = Integer.MAX_VALUE;
         long firstAt = 0;
@@ -1010,6 +1166,7 @@ final class Extractor {
                 if (j == null || sc > bestScore || (sc == bestScore && pr < bestPrio)) {
                     j = (JSONObject) res[0];
                     hdr = (String) res[1];
+                    winClient = res.length > 4 && res[4] != null ? String.valueOf(res[4]) : "";
                     bestScore = sc;
                     bestPrio = pr;
                 }
@@ -1019,10 +1176,10 @@ final class Extractor {
             }
         } catch (InterruptedException ignored) { }
         px.shutdownNow();
-        return j == null ? null : new Object[]{j, hdr, Math.max(0, bestScore)};
+        return j == null ? null : new Object[]{j, hdr, Math.max(0, bestScore), winClient};
     }
 
-    /** One question to the YouTube player service as one particular app. Returns {json, streamHeaders, score, priority}. */
+    /** One question to the YouTube player service as one particular app. Returns {json, streamHeaders, score, priority, clientKey}. */
     private static Object[] askClient(String[] c, String id, String visitorData, int prio) {
         try {
             JSONObject client = new JSONObject().put("clientName", c[0]).put("clientVersion", c[1]).put("hl", "en").put("gl", "US");
@@ -1050,7 +1207,7 @@ final class Extractor {
                     }
                 }
             }
-            return new Object[]{cand, streamHdr, hs.size(), prio};
+            return new Object[]{cand, streamHdr, hs.size(), prio, clientKey(c)};
         } catch (Exception e) {
             return null;
         }

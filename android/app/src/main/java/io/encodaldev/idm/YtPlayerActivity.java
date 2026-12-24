@@ -75,9 +75,11 @@ public class YtPlayerActivity extends Activity {
     private String curMode = "audio";
     private String curHeaders = "";
     private String curAudio = "";
+    private String curAudioHeaders = "";
     private int lastPlayedIdx = -1;
     private int resumeAtMs;
-    private boolean refreshedOnce;
+    private int refreshTries;
+    private final java.util.Set<String> triedClients = new java.util.LinkedHashSet<>();
     private boolean seeking, shown = true, full, loop, auto = true, userPaused, ended, inPip;
     private float speed = 1f;
     private final Handler h = new Handler(Looper.getMainLooper());
@@ -225,6 +227,8 @@ public class YtPlayerActivity extends Activity {
         if (curHeaders == null) curHeaders = "";
         curAudio = getIntent().getStringExtra("audio_uri");
         if (curAudio == null) curAudio = "";
+        curAudioHeaders = getIntent().getStringExtra("audio_headers");
+        if (curAudioHeaders == null) curAudioHeaders = "";
 
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -736,12 +740,15 @@ public class YtPlayerActivity extends Activity {
     private void play(int at) {
         if (at != lastPlayedIdx) {
             lastPlayedIdx = at;
-            refreshedOnce = false;
+            refreshTries = 0;
+            triedClients.clear();
             resumeAtMs = 0;
             curHeaders = getIntent().getStringExtra("headers");
             if (curHeaders == null) curHeaders = "";
             curAudio = getIntent().getStringExtra("audio_uri");
             if (curAudio == null) curAudio = "";
+            curAudioHeaders = getIntent().getStringExtra("audio_headers");
+            if (curAudioHeaders == null) curAudioHeaders = "";
         }
         idx = at;
         ended = false;
@@ -790,7 +797,13 @@ public class YtPlayerActivity extends Activity {
                 hm = new java.util.HashMap<>();
                 for (String ln : curHeaders.split("\\n")) { int c = ln.indexOf(':'); if (c > 0) hm.put(ln.substring(0, c).trim(), ln.substring(c + 1).trim()); }
             }
+            java.util.Map<String, String> ahm = null;
+            if (curAudioHeaders != null && !curAudioHeaders.isEmpty() && curAudio != null && curAudio.startsWith("http")) {
+                ahm = new java.util.HashMap<>();
+                for (String ln : curAudioHeaders.split("\\n")) { int c = ln.indexOf(':'); if (c > 0) ahm.put(ln.substring(0, c).trim(), ln.substring(c + 1).trim()); }
+            }
             pv.audioSlave = curAudio == null || curAudio.isEmpty() || !src.startsWith("http") ? null : curAudio;
+            pv.audioSlaveHeaders = ahm;
             boolean ok = pv.playMedia(Uri.parse(src), hm, startAt, () -> {
                 if (token != playToken) return;
                 spinner.setVisibility(View.GONE);
@@ -806,28 +819,33 @@ public class YtPlayerActivity extends Activity {
                 spinner.setVisibility(View.GONE);
                 String why = pv.lastError();
                 final String pg = getIntent().getStringExtra("page");
-                if (!refreshedOnce && pg != null && !pg.isEmpty() && Segmented.googlevideo(src)) {
-                    refreshedOnce = true;
+                if (refreshTries < 3 && pg != null && !pg.isEmpty() && (Segmented.googlevideo(src) || src.contains(".m3u8"))) {
+                    final int attempt = ++refreshTries;
                     resumeAtMs = Math.max(0, pv.getCurrentPosition());
                     spinner.setVisibility(View.VISIBLE);
-                    say("Getting a fresh link…", 4000);
+                    say(attempt == 1 ? "Getting a fresh link…" : "Trying another stream source…", 4500);
                     final String au0 = curAudio;
+                    final java.util.Set<String> skip = new java.util.LinkedHashSet<>(triedClients);
+                    final boolean allowFallbackHls = attempt >= 3;
                     new Thread(() -> {
-                        final Segmented.Fresh fr = Segmented.fresh(pg, src, au0);
+                        final Segmented.Fresh fr = Segmented.freshFor(YtPlayerActivity.this, pg, src, au0, 0, skip, allowFallbackHls);
                         runOnUiThread(() -> {
                             if (token != playToken || isDestroyed()) return;
-                            if (fr == null) { spinner.setVisibility(View.GONE); say("This video can't be played" + (why.isEmpty() ? "" : "\n" + why), 7000); return; }
+                            if (fr == null) { spinner.setVisibility(View.GONE); say("This video can't be played" + (why.isEmpty() ? "" : "\n" + why), 8000); return; }
+                            if (fr.client != null && !fr.client.isEmpty()) triedClients.add(fr.client);
                             uris.set(at, fr.url);
                             curHeaders = fr.headers == null ? "" : fr.headers;
-                            if (fr.audioUrl != null && !fr.audioUrl.isEmpty()) curAudio = fr.audioUrl;
+                            curAudio = fr.audioUrl == null ? "" : fr.audioUrl;
+                            curAudioHeaders = fr.audioHeaders == null ? "" : fr.audioHeaders;
                             getIntent().putExtra("headers", curHeaders);
                             getIntent().putExtra("audio_uri", curAudio);
+                            getIntent().putExtra("audio_headers", curAudioHeaders);
                             play(at);
                         });
                     }).start();
                     return;
                 }
-                say("This video can't be played" + (why.isEmpty() ? "" : "\n" + why), 7000);
+                say("This video can't be played" + (why.isEmpty() ? "" : "\n" + why), 8000);
             });
             if (!ok) { spinner.setVisibility(View.GONE); say("Cannot start the player"); }
         }, 120);

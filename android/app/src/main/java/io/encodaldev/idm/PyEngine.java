@@ -156,28 +156,32 @@ final class PyEngine {
         }
     }
 
-    private static String run(Context c, String url, File ck) throws Throwable {
-        PyObject r = py(c).getModule("engine").callAttr("probe", url, ck == null ? null : ck.getAbsolutePath(), updPath(c));
+    private static String run(Context c, String url, File ck, String skipClients, boolean includeHls) throws Throwable {
+        PyObject r = py(c).getModule("engine").callAttr("probe", url, ck == null ? null : ck.getAbsolutePath(), updPath(c), skipClients, includeHls);
         return r.toString();
     }
 
     static Extractor.Info probe(Context c, String url) throws Exception {
+        return probe(c, url, null, false);
+    }
+
+    static Extractor.Info probe(Context c, String url, String skipClients, boolean includeHls) throws Exception {
         // YouTube lists every quality without an account; sending sign-in cookies makes it answer "format not available"
         boolean yt = url.toLowerCase(Locale.US).matches("^https?://([^/]*\\.)?(youtube\\.com|youtu\\.be).*");
         File ck = yt ? null : cookieFile(c, url);
         String json;
         try {
             try {
-                json = run(c, url, ck);
+                json = run(c, url, ck, skipClients, includeHls);
             } catch (Throwable first) {
                 if (yt && String.valueOf(first.getMessage()).contains("Sign in")) {
                     // every client was asked and YouTube wants proof of a real visitor: use the cookies of the app's own YouTube page
                     File yck = cookieFile(c, "https://www.youtube.com/");
                     if (yck == null) throw first;
-                    try { json = run(c, url, yck); } finally { yck.delete(); }
+                    try { json = run(c, url, yck, skipClients, includeHls); } finally { yck.delete(); }
                 } else {
                     if (ck == null) throw first;
-                    json = run(c, url, null); // signed-in attempt failed: try again as a guest
+                    json = run(c, url, null, skipClients, includeHls); // signed-in attempt failed: try again as a guest
                 }
             }
         } catch (Throwable e) {
@@ -194,6 +198,7 @@ final class PyEngine {
         in.desc = j.optString("desc");
         in.uploader = j.optString("uploader");
         in.site = j.optString("site");
+        in.client = j.optString("client");
         if (in.site.isEmpty()) in.site = new URL(url).getHost();
         in.thumb = j.optString("thumb");
         in.duration = (long) (j.optDouble("dur", 0) * 1000);
@@ -321,11 +326,42 @@ final class PyEngine {
         in.fmts.addAll(vonly);
         in.fmts.addAll(aonly);
         for (Extractor.Fmt f : in.fmts) {
+            f.client = "yt-dlp:" + (in.client == null ? "" : in.client);
             String suffix = f.video ? (f.audio && f.audioUrl.isEmpty() ? "" : "") : " (audio)";
             f.name = Extractor.fileName((in.title.isEmpty() ? in.site : in.title) + (f.video ? " (" + f.label.split(" · ")[0] + ")" : suffix), f.ext);
             if (f.mime.isEmpty()) f.mime = (f.video ? "video/" : "audio/") + f.ext;
         }
         return in;
+    }
+
+    interface ProgressCb { boolean onProgress(long downloaded, long total); }
+
+    /** Download a single YouTube video or audio track via yt-dlp's own chunked downloader (fallback when direct HTTP gets 403). */
+    static String downloadStream(Context c, String pageUrl, String outPath, String fmtId, boolean isAudio, String skipClients, final ProgressCb cb) throws Exception {
+        File ck = null;
+        try {
+            boolean yt = pageUrl.toLowerCase(Locale.US).matches("^https?://([^/]*\\.)?(youtube\\.com|youtu\\.be).*");
+            if (!yt) ck = cookieFile(c, pageUrl);
+            PyObject r = py(c).getModule("engine").callAttr(
+                    "download_stream",
+                    pageUrl,
+                    outPath,
+                    fmtId == null || fmtId.isEmpty() ? null : fmtId,
+                    isAudio,
+                    ck == null ? null : ck.getAbsolutePath(),
+                    updPath(c),
+                    skipClients,
+                    cb
+            );
+            return r == null ? null : r.toString();
+        } catch (Throwable e) {
+            String m = String.valueOf(e.getMessage());
+            if (m.contains("__IDM_STOP__")) throw new Exception("stopped");
+            m = m.replaceAll("(?s)^.*?(ERROR: )", "").split("\n")[0];
+            throw new Exception(m.length() > 220 ? m.substring(0, 220) : m);
+        } finally {
+            if (ck != null) ck.delete();
+        }
     }
 
     /** Lower is better supported on phones: H.264 plays everywhere, AV1 and H.265 often do not. */

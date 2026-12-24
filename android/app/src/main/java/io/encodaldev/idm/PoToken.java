@@ -54,6 +54,12 @@ final class PoToken {
                 wv = new WebView(app);
                 WebSettings s = wv.getSettings();
                 s.setJavaScriptEnabled(true);
+                s.setDomStorageEnabled(true);
+                s.setUserAgentString("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36");
+                try {
+                    if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST))
+                        androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, java.util.Collections.<String>emptySet());
+                } catch (Throwable ignored) { }
                 wv.addJavascriptInterface(new Bridge(), "IDMPO");
                 wv.setWebViewClient(new WebViewClient() {
                     @Override public void onPageFinished(WebView v, String u) { v.evaluateJavascript("window.__init()", null); }

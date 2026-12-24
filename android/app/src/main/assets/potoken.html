@@ -4,7 +4,7 @@
   var H = { 'content-type': 'application/json+protobuf', 'x-goog-api-key': KEY, 'x-user-agent': 'grpc-web-javascript/0.1' };
   var minter = null, stage = 'start';
   function b64d(s) { s = s.replace(/-/g, '+').replace(/_/g, '/').replace(/\./g, '='); while (s.length % 4) s += '='; var b = atob(s), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
-  function b64e(u) { var s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_'); }
+  function b64e(u) { var s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
   async function post(path, body) {
     var r = await fetch('https://www.youtube.com/api/jnn/v1/' + path, { method: 'POST', headers: H, body: JSON.stringify(body) });
     if (!r.ok) throw new Error(path + ' HTTP ' + r.status);

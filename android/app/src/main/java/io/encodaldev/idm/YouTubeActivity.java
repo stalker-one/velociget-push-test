@@ -139,6 +139,7 @@ public class YouTubeActivity extends Activity {
         top.addView(headBtn);
         top.addView(ibtn(Ico.PIP, 0xFFFFFFFF, v -> enterPip()));
         PyEngine.warm(this);
+        PoToken.warm(this);
         shortcutMode = getIntent().getBooleanExtra("shortcut", false);
         top.addView(ibtn(Ico.DLIST, 0xFFFBBF24, v -> showDownloaded()));
         top.addView(ibtn(Ico.HOME, 0xFFFFFFFF, v -> wv.loadUrl("https://m.youtube.com/")));
