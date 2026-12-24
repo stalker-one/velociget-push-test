@@ -51,12 +51,30 @@ public class PlayerView extends SurfaceView {
     private boolean internalRestart;
     private volatile boolean swVideo; // set by the watchdog: decode video in software (FFmpeg) after a hardware stall
     private String vDec = "", aDec = "";
+    // Some devices report STATE_READY and a valid duration but never render a video frame.
+    // Detect that separately from a stalled playback clock and retry with the software decoder.
+    private volatile boolean firstFrameSeen;
+    private volatile long readySinceMs;
     private final Runnable watch = new Runnable() {
         @Override public void run() {
             try {
                 if (ex != null) {
                     int st = ex.getPlaybackState();
                     int pos = (int) ex.getCurrentPosition();
+                    boolean missingFrame = st == Player.STATE_READY && vw > 0 && vh > 0
+                            && !firstFrameSeen && readySinceMs > 0
+                            && System.currentTimeMillis() - readySinceMs > 6000
+                            && !swVideo && restartsLeft > 0;
+                    if (missingFrame) {
+                        // Metadata/duration loaded, but no picture was rendered: retry once using FFmpeg software video.
+                        restartsLeft = 0;
+                        swVideo = true;
+                        nudges = 0;
+                        internalRestart = true;
+                        try { playMedia(lastUri, lastH, Math.max(0, pos), readyCb, errorCb); }
+                        finally { internalRestart = false; }
+                        return;
+                    }
                     boolean local = lastUri != null && !"http".equals(lastUri.getScheme()) && !"https".equals(lastUri.getScheme());
                     boolean want = ex.getPlayWhenReady() && (st == Player.STATE_READY || (local && st == Player.STATE_BUFFERING));
                     if (want && pos == lastPos) stuckMs += 600; else stuckMs = 0;
@@ -108,6 +126,8 @@ public class PlayerView extends SurfaceView {
             else release();
             final boolean fresh = ex == null;
             lastUri = u; lastH = h; lastPos = -1; stuckMs = 0; nudges = 0;
+            firstFrameSeen = false;
+            readySinceMs = 0;
             if (!internalRestart) { restartsLeft = 2; swVideo = false; }
             readyCb = ready; errorCb = error; readyFired = false; subtitleUri = null;
             Context c = getContext().getApplicationContext();
@@ -154,7 +174,12 @@ public class PlayerView extends SurfaceView {
                 ex.setVideoScalingMode(androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT);
                 ex.addListener(new Player.Listener() {
                     @Override public void onPlaybackStateChanged(int s) {
-                        if (s == Player.STATE_READY) wd.postDelayed(() -> setAlpha(1f), 900); // audio-only files show nothing anyway
+                        if (s == Player.STATE_READY) {
+                            if (readySinceMs == 0) readySinceMs = System.currentTimeMillis();
+                            wd.postDelayed(() -> setAlpha(1f), 900); // audio-only files show nothing anyway
+                        } else if (s == Player.STATE_IDLE || s == Player.STATE_BUFFERING) {
+                            readySinceMs = 0;
+                        }
                         if (s == Player.STATE_READY && !readyFired) {
                             readyFired = true;
                             VideoSize vs = ex.getVideoSize();
@@ -163,7 +188,10 @@ public class PlayerView extends SurfaceView {
                         } else if (s == Player.STATE_ENDED && endCb != null) endCb.run();
                     }
                     @Override public void onVideoSizeChanged(VideoSize vs) { applySize(vs); }
-                    @Override public void onRenderedFirstFrame() { setAlpha(1f); }
+                    @Override public void onRenderedFirstFrame() {
+                        firstFrameSeen = true;
+                        setAlpha(1f);
+                    }
                     @Override public void onCues(androidx.media3.common.text.CueGroup cg) {
                         if (cueCb == null) return;
                         StringBuilder sb = new StringBuilder();
