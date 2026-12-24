@@ -149,8 +149,17 @@ final class Segmented {
 
     /** Ask the server for size and Range support, create the file in Downloads and split it into segments. */
     private static void prepare(Context ctx, Item it) throws Exception {
-        HttpURLConnection probe = open(it.url, 0, 0, 8, it.headers);
-        int code = probe.getResponseCode();
+        HttpURLConnection probe = null;
+        int code = -1;
+        // A YouTube media URL can expire between extraction and the first byte-range probe.
+        // Refresh the same itag and retry before failing the whole download.
+        for (int probeAttempt = 0; probeAttempt < 3; probeAttempt++) {
+            probe = open(it.url, 0, 0, 8, it.headers);
+            code = probe.getResponseCode();
+            if (code != 403 || !googlevideo(it.url) || probeAttempt == 2) break;
+            probe.disconnect();
+            if (!refresh(it)) break;
+        }
         long total = -1;
         boolean ranges = false;
         if (code == 206) {
@@ -340,14 +349,16 @@ final class Segmented {
                 if (ranged && code != 206) {
                     c.disconnect();
                     if (code == 403 && googlevideo(it.url)) {
-                        // YouTube refuses a part that lies too far ahead of the time already passed (a limit of roughly a minute of video);
-                        // it opens again as time goes on. Wait and ask again; every few tries also get fresh links in case the link expired.
+                        // First try to recover an expired signed URL immediately. Only then wait for
+                        // a server-side range throttle to clear; otherwise the progress can stay at 0 MB.
                         if (stallSince == 0) stallSince = System.currentTimeMillis();
-                        if (System.currentTimeMillis() - stallSince < 120_000L) {
+                        long nowMs = System.currentTimeMillis();
+                        if (lastRef == 0 || nowMs - lastRef > 30_000L) {
+                            lastRef = nowMs;
+                            refresh(it);
+                        }
+                        if (nowMs - stallSince < 120_000L) {
                             it.phase = "Waiting for YouTube…";
-                            // Retry a fresh URL sooner when a range is refused; never leave the download waiting for ten minutes.
-                            long nowMs = System.currentTimeMillis();
-                            if (nowMs - stallSince > 30_000L && nowMs - lastRef > 30_000L) { lastRef = nowMs; refresh(it); }
                             for (int w = 0; w < 12 && !it.stop; w++) Thread.sleep(250);
                             continue;
                         }
