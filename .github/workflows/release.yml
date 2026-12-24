@@ -6,6 +6,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
 env:
   TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.1.0' }}
 jobs:
