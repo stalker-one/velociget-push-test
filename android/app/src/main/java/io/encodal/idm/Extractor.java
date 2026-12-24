@@ -947,7 +947,13 @@ final class Extractor {
                 }
             } finally { px.shutdownNow(); }
             potNote = sum.toString();
-            if (bestOk <= 0) return;
+            if (bestOk <= 0) {
+                // Do not hand the UI a list of streams that failed every real byte-range check.
+                // Resolver can then fall back to yt-dlp instead of producing a blank preview or a stuck download.
+                in.note = "YouTube rejected every tested stream range; trying the alternate extractor.";
+                in.fmts.clear();
+                return;
+            }
             final String pick = pots[best];
             final String hdrPick = origin[best] ? hO : hN;
             for (Fmt f : in.fmts) {
