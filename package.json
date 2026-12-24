@@ -8,7 +8,11 @@
   "private": true,
   "license": "MIT",
   "scripts": {
-    "start": "electron .",
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js && node --check renderer/web-api.js && node --check src/index.js",
+    "lint": "node --check server.js && node --check renderer/web-api.js && node --check renderer/renderer.js && node --check renderer/dialogs/fileinfo.js && node --check renderer/dialogs/progress.js && node --check renderer/dialogs/complete.js",
+    "start:electron": "electron .",
     "test": "node --test test/*.test.js",
     "icons": "node scripts/make-icons.js",
     "pack:ext": "node scripts/pack-extension.js",

@@ -6,7 +6,7 @@ plugins {
 def vcode = Integer.parseInt((project.findProperty('vc') ?: Long.toString(System.currentTimeMillis().intdiv(60000L))).toString())
 
 android {
-    namespace 'io.encodal.idm'
+    namespace 'io.encodaldev.idm'
     compileSdk 35
 
     defaultConfig {
