@@ -1,0 +1,87 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+def vcode = Integer.parseInt((project.findProperty('vc') ?: Long.toString(System.currentTimeMillis().intdiv(60000L))).toString())
+
+android {
+    namespace 'io.encodal.idm'
+    compileSdk 35
+
+    defaultConfig {
+        minSdk 29
+        targetSdk 34
+        // minutes since 1970: always higher than any older build, so Android never sees a "downgrade"
+        versionCode vcode
+        versionName '0.53.0'
+        ndk {
+            abiFilters 'armeabi-v7a', 'arm64-v8a'
+        }
+    }
+
+    // Two apps from one code base: "idm" (io.encodal.idm) and the stand-alone YouTube app (io.encodal.youtube)
+    flavorDimensions 'app'
+    productFlavors {
+        idm { dimension 'app'; applicationId 'io.encodal.idm' }
+        youtube { dimension 'app'; applicationId 'io.encodal.youtube' }
+    }
+
+    // One fixed key for every build, so a new APK installs over the old one (no "package conflict").
+    signingConfigs {
+        shared {
+            storeFile file('idm.keystore')
+            storeType 'pkcs12'
+            storePassword 'idmencodal'
+            keyAlias 'idm'
+            keyPassword 'idmencodal'
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
+        }
+    }
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.shared
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.shared
+        }
+    }
+    // Classic APK layout (compressed libraries and dex): every phone's installer accepts it,
+    // including makers' own installers that reject the "stored, page-aligned" layout.
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+        dex { useLegacyPackaging = true }
+    }
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+    packagingOptions { jniLibs { pickFirsts += ['**/libc++_shared.so'] } }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// One player engine for every file and stream (hardware decoders + built-in software decoders)
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.media3:media3-exoplayer:1.7.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.7.1'
+    implementation 'androidx.media3:media3-exoplayer-dash:1.7.1'
+    implementation 'io.github.anilbeesetti:nextlib-media3ext:1.7.1-0.9.0'
+}
+
+// The same download engine as the Windows app (yt-dlp), running inside the Android app.
+chaquopy {
+    defaultConfig {
+        version = "3.11" // 3.11 still ships 32-bit ARM, so phones with a 32-bit system can install it
+        pip {
+            install "yt-dlp"
+        }
+    }
+}

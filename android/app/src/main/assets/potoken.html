@@ -1,0 +1,58 @@
+<!doctype html><html><body><script>
+(function () {
+  var REQ = 'O43z0dpjhgX20SCx4KAo', KEY = 'AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw';
+  var H = { 'content-type': 'application/json+protobuf', 'x-goog-api-key': KEY, 'x-user-agent': 'grpc-web-javascript/0.1' };
+  var minter = null, stage = 'start';
+  function b64d(s) { s = s.replace(/-/g, '+').replace(/_/g, '/').replace(/\./g, '='); while (s.length % 4) s += '='; var b = atob(s), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+  function b64e(u) { var s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_'); }
+  async function post(path, body) {
+    var r = await fetch('https://www.youtube.com/api/jnn/v1/' + path, { method: 'POST', headers: H, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(path + ' HTTP ' + r.status);
+    return JSON.parse(await r.text());
+  }
+  window.__init = async function () {
+    try {
+      stage = 'create';
+      var ch = await post('Create', [REQ]);
+      if (ch.length > 1 && typeof ch[1] === 'string') {
+        var u = b64d(ch[1]);
+        for (var i = 0; i < u.length; i++) u[i] = (u[i] + 97) & 255;
+        ch = JSON.parse(new TextDecoder().decode(u));
+      }
+      var wrapped = ch[1], script = null;
+      if (Array.isArray(wrapped)) { for (var k = 0; k < wrapped.length; k++) if (typeof wrapped[k] === 'string') { script = wrapped[k]; break; } }
+      else if (typeof wrapped === 'string') script = wrapped;
+      var program = ch[4], gname = ch[5];
+      if (!script || !program || !gname) throw new Error('challenge shape');
+      stage = 'interpreter';
+      new Function(script)();
+      var vm = window[gname];
+      if (!vm || !vm.a) throw new Error('vm missing');
+      stage = 'vm';
+      var snap = null;
+      await vm.a(program, function (a) { snap = a; }, true, undefined, function () { }, [[], []]);
+      if (!snap) throw new Error('no snapshot function');
+      stage = 'snapshot';
+      var sig = [];
+      var resp = await new Promise(function (res, rej) {
+        var t = setTimeout(function () { rej(new Error('snapshot timeout')); }, 15000);
+        try { snap(function (x) { clearTimeout(t); res(x); }, [undefined, undefined, sig, undefined]); } catch (e) { clearTimeout(t); rej(e); }
+      });
+      stage = 'generate';
+      var it = await post('GenerateIT', [REQ, resp]);
+      var tok = it[0];
+      if (typeof tok !== 'string') throw new Error('no integrity token');
+      stage = 'minter';
+      var gm = sig[0];
+      if (typeof gm !== 'function') throw new Error('no minter');
+      minter = await gm(b64d(tok));
+      if (typeof minter !== 'function') throw new Error('minter is not a function');
+      IDMPO.ready('ok');
+    } catch (e) { IDMPO.fail(stage + ': ' + ((e && e.message) || e)); }
+  };
+  window.__mint = async function (key, id) {
+    try { var out = await minter(new TextEncoder().encode(id)); IDMPO.res(key, b64e(out), ''); }
+    catch (e) { IDMPO.res(key, '', String((e && e.message) || e)); }
+  };
+})();
+</script></body></html>

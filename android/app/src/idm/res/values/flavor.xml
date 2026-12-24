@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">IDM By Encodal</string>
+    <string name="update_json">android-version.json</string>
+    <string name="update_apk">IDM-By-Encodal.apk</string>
+    <bool name="is_youtube">false</bool>
+</resources>
