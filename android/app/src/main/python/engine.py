@@ -145,6 +145,7 @@ def playlist(url, cookiefile=None, upd=None):
     _load(upd)
     import yt_dlp
 
+    yt = "youtube.com" in url or "youtu.be" in url
     opts = {
         "quiet": True,
         "no_warnings": True,
@@ -152,25 +153,52 @@ def playlist(url, cookiefile=None, upd=None):
         "extract_flat": "in_playlist",
         "socket_timeout": 25,
         "source_address": "0.0.0.0",
-        "extractor_retries": 1,
+        "extractor_retries": 2,
         "ignoreconfig": True,
         "cachedir": False,
+        "ignoreerrors": True,  # keep working when a playlist contains one unavailable/private entry
     }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=False)
-        out = []
-        for e in (info.get("entries") or []):
-            if not e:
-                continue
-            vid = _s(e.get("id"))
-            u = _s(e.get("url"))
-            if not u.startswith("http"):
-                u = "https://www.youtube.com/watch?v=" + vid
-            th = ("https://i.ytimg.com/vi/%s/hqdefault.jpg" % vid) if len(vid) == 11 else ""
-            out.append({"id": vid, "title": _s(e.get("title")), "url": u, "dur": e.get("duration") or 0, "thumb": th})
-        return json.dumps({
-            "title": _s(info.get("title")),
-            "uploader": _s(info.get("uploader")) or _s(info.get("channel")),
-            "thumb": out[0]["thumb"] if out else "",
-            "entries": out,
-        })
+    if cookiefile and os.path.exists(cookiefile):
+        opts["cookiefile"] = cookiefile
+
+    # YouTube may deny the default playlist client on some networks. Try the same
+    # alternate clients as single-video extraction, stopping as soon as entries appear.
+    clients = [None, ["android_vr"], ["tv_simply"], ["web_embedded"], ["ios"], ["mweb"], ["tv"]] if yt else [None]
+    info = None
+    last = None
+    for client in clients:
+        attempt = dict(opts)
+        if client:
+            attempt["extractor_args"] = {"youtube": {"player_client": client}}
+        try:
+            with yt_dlp.YoutubeDL(attempt) as ydl:
+                candidate = ydl.extract_info(url, download=False)
+            if candidate and candidate.get("entries"):
+                info = candidate
+                break
+            if candidate:
+                info = candidate
+        except Exception as e:  # noqa: BLE001
+            last = e
+            msg = str(e).lower()
+            if not yt or not any(s in msg for s in ("confirm you're", "confirm you", "sign in", "not available", "bot")):
+                raise
+    if info is None:
+        raise last if last else Exception("No playlist could be found")
+
+    out = []
+    for e in (info.get("entries") or []):
+        if not e:
+            continue
+        vid = _s(e.get("id"))
+        u = _s(e.get("url"))
+        if not u.startswith("http"):
+            u = "https://www.youtube.com/watch?v=" + vid
+        th = ("https://i.ytimg.com/vi/%s/hqdefault.jpg" % vid) if len(vid) == 11 else ""
+        out.append({"id": vid, "title": _s(e.get("title")), "url": u, "dur": e.get("duration") or 0, "thumb": th})
+    return json.dumps({
+        "title": _s(info.get("title")),
+        "uploader": _s(info.get("uploader")) or _s(info.get("channel")),
+        "thumb": out[0]["thumb"] if out else "",
+        "entries": out,
+    })
