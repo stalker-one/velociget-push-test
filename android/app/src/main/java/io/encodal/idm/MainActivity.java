@@ -122,6 +122,8 @@ public class MainActivity extends Activity {
 
         Store.load(this, DownloadService.ITEMS);
         PyEngine.warm(this);
+        // Prepare YouTube proof-of-origin token generation in the background before a link is resolved.
+        PoToken.warm(this);
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
 
         setContentView(build());
