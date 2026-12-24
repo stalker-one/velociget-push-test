@@ -811,9 +811,6 @@ final class Extractor {
         String fileHdr = hdr.contains("Origin:") ? hdr : hdr + "\nOrigin: https://www.youtube.com";
         collect(sd.optJSONArray("formats"), in, fileHdr, muxed, vids, auds, true);
         collect(sd.optJSONArray("adaptiveFormats"), in, fileHdr, muxed, vids, auds, false);
-        // Validate actual media byte ranges before exposing YouTube formats: duration/metadata can load
-        // even when the stream itself is rejected without a proof-of-origin token.
-        applyPot(in, j, id);
         // like the YouTube app: one row per quality (best sound merged in on the phone), biggest picture first, then the sound-only rows
         Fmt bestM4a = null, bestWebm = null;
         for (Fmt a : auds) {
@@ -849,6 +846,9 @@ final class Extractor {
         for (Fmt a : auds) if (seen.add(a.label + a.ext)) audRows.add(a);
         in.fmts.addAll(rows);
         in.fmts.addAll(audRows);
+        // Validate actual media byte ranges only after formats have been assembled.
+        // Metadata/duration alone can load even when the stream is rejected without a PO token.
+        applyPot(in, j, id);
         if (in.fmts.isEmpty()) in.note = "YouTube did not return downloadable streams for this video.";
     }
 
