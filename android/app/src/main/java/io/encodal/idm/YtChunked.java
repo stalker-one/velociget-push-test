@@ -19,7 +19,7 @@ import java.util.Map;
  */
 @UnstableApi
 final class YtChunked implements DataSource {
-    private static final long CHUNK = 8L * 1024 * 1024;
+    private static final long CHUNK = 2L * 1024 * 1024;
 
     static boolean applies(Uri u) {
         String h = u == null ? null : u.getHost();
@@ -47,6 +47,11 @@ final class YtChunked implements DataSource {
     @Override public void addTransferListener(TransferListener l) { upstream.addTransferListener(l); }
 
     @Override public long open(DataSpec ds) throws IOException {
+        // DataSource instances may be reused for seeks/retries; never carry the previous request's end into a new open.
+        end = C.LENGTH_UNSET;
+        opened = false;
+        chunkLeft = 0;
+        chunkAsked = 0;
         passthrough = !applies(ds.uri);
         spec = ds;
         if (passthrough) return upstream.open(ds);
@@ -74,8 +79,10 @@ final class YtChunked implements DataSource {
                 break;
             } catch (androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException e) {
                 try { upstream.close(); } catch (IOException ignored) { }
-                if (e.responseCode != 403 || ++tries > 45) throw e;
-                try { Thread.sleep(2000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new java.io.InterruptedIOException(); }
+                // A long wait here leaves the preview black for up to 90 seconds. Smaller chunks plus a short bounded retry
+                // let the player report/recover from a denied range instead of appearing frozen indefinitely.
+                if (e.responseCode != 403 || ++tries > 8) throw e;
+                try { Thread.sleep(1000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new java.io.InterruptedIOException(); }
             }
         }
         chunkAsked = ask;
