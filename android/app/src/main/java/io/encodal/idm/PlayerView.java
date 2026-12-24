@@ -61,7 +61,7 @@ public class PlayerView extends SurfaceView {
                 if (ex != null) {
                     int st = ex.getPlaybackState();
                     int pos = (int) ex.getCurrentPosition();
-                    boolean missingFrame = st == Player.STATE_READY && vw > 0 && vh > 0
+                    boolean missingFrame = st == Player.STATE_READY
                             && !firstFrameSeen && readySinceMs > 0
                             && System.currentTimeMillis() - readySinceMs > 6000
                             && !swVideo && restartsLeft > 0;
