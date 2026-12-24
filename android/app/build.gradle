@@ -6,7 +6,7 @@ plugins {
 def vcode = Integer.parseInt((project.findProperty('vc') ?: Long.toString(System.currentTimeMillis().intdiv(60000L))).toString())
 
 android {
-    namespace 'io.encodal.idm'
+    namespace 'io.encodaldev.idm'
     compileSdk 35
 
     defaultConfig {
@@ -20,11 +20,11 @@ android {
         }
     }
 
-    // Two apps from one code base: "idm" (io.encodal.idm) and the stand-alone YouTube app (io.encodal.youtube)
+    // Two apps from one code base: "idm" (io.encodaldev.idm) and the stand-alone YouTube app (io.encodaldev.youtube)
     flavorDimensions 'app'
     productFlavors {
-        idm { dimension 'app'; applicationId 'io.encodal.idm' }
-        youtube { dimension 'app'; applicationId 'io.encodal.youtube' }
+        idm { dimension 'app'; applicationId 'io.encodaldev.idm' }
+        youtube { dimension 'app'; applicationId 'io.encodaldev.youtube' }
     }
 
     // One fixed key for every build, so a new APK installs over the old one (no "package conflict").
