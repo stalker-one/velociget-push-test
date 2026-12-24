@@ -68,7 +68,9 @@ final class Resolver {
             if (!pyDone && py.isDone()) {
                 pyDone = true;
                 try { pyRes = py.get(); } catch (Exception e) { pyErr = e; }
-                if (pyRes != null && !pyRes.fmts.isEmpty() && !tt && !weak(pyRes, mb)) { st.cancel(true); return pyRes; }
+                // YouTube's Java reader validates the actual stream byte ranges and applies PO tokens.
+                // Do not let yt-dlp's metadata-only answer bypass that validation for YouTube.
+                if (pyRes != null && !pyRes.fmts.isEmpty() && !tt && !yt && !weak(pyRes, mb)) { st.cancel(true); return pyRes; }
             }
             if (!stDone && st.isDone()) {
                 stDone = true;
@@ -103,6 +105,10 @@ final class Resolver {
                 if (again != null && !again.fmts.isEmpty()) return again;
             } catch (Exception ignored) { }
         }
+
+        // If the token-aware native YouTube reader could not extract streams, fall back to yt-dlp's
+        // answer before opening a browser sniffing session.
+        if (yt && (stRes == null || stRes.fmts.isEmpty()) && pyRes != null && !pyRes.fmts.isEmpty()) return pyRes;
 
         // 3. open the page like a browser and watch which media it loads
         Extractor.Info in = WebSniffer.sniff(act, url, stRes);
