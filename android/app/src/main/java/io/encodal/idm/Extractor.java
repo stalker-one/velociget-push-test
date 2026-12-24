@@ -811,6 +811,9 @@ final class Extractor {
         String fileHdr = hdr.contains("Origin:") ? hdr : hdr + "\nOrigin: https://www.youtube.com";
         collect(sd.optJSONArray("formats"), in, fileHdr, muxed, vids, auds, true);
         collect(sd.optJSONArray("adaptiveFormats"), in, fileHdr, muxed, vids, auds, false);
+        // Validate actual media byte ranges before exposing YouTube formats: duration/metadata can load
+        // even when the stream itself is rejected without a proof-of-origin token.
+        applyPot(in, j, id);
         // like the YouTube app: one row per quality (best sound merged in on the phone), biggest picture first, then the sound-only rows
         Fmt bestM4a = null, bestWebm = null;
         for (Fmt a : auds) {
@@ -905,23 +908,25 @@ final class Extractor {
             if (vd.isEmpty()) vd = VISITOR;
             final String vdf = vd;
             final Fmt t = test;
-            // places in the file to test: 2, 8, 16, 32, 48, 64, 96, 128, 192, 256 MB (when the file is that long) and the end
+            // Check byte ranges near the start, middle and end. This catches long-video failures
+            // without issuing dozens of redundant probes for every link.
             java.util.List<Long> offs = new ArrayList<>();
-            for (long mb : new long[]{2, 8, 16, 32, 48, 64, 96, 128, 192, 256}) if (mb * 1_048_576L < clen - 200_000L) offs.add(mb * 1_048_576L);
-            offs.add(clen - 70_000L);
+            for (long off : new long[]{2_000_000L, clen / 2L, clen - 70_000L}) {
+                if (off > 0 && off < clen && !offs.contains(off)) offs.add(off);
+            }
             java.util.concurrent.ExecutorService px = java.util.concurrent.Executors.newFixedThreadPool(8);
             java.util.concurrent.Future<String> fv = px.submit(() -> PoToken.get(id, 6000));
             String tokV;
             try { tokV = fv.get(10, java.util.concurrent.TimeUnit.SECONDS); } catch (Exception e) { tokV = ""; }
-            final String[] names = {"plain+O", "plain", "token+O"};
-            final String[] pots = {"", "", tokV};
-            final boolean[] origin = {true, false, true};
+            final String[] names = {"plain+O", "plain", "token+O", "token"};
+            final String[] pots = {"", "", tokV, tokV};
+            final boolean[] origin = {true, false, true, false};
             final String hO = t.headers.contains("Origin:") ? t.headers : t.headers + "\nOrigin: https://www.youtube.com", hN = noOrigin(t.headers);
             java.util.List<java.util.concurrent.Future<Integer>> fut = new ArrayList<>();
             for (int v = 0; v < names.length; v++) {
                 for (final long off : offs) {
                     final int vv = v;
-                    fut.add(px.submit(() -> (vv == 2 && pots[vv].isEmpty()) ? -1 : probeCode(withPot(t.url, pots[vv]), origin[vv] ? hO : hN, off)));
+                    fut.add(px.submit(() -> (vv >= 2 && pots[vv].isEmpty()) ? -1 : probeCode(withPot(t.url, pots[vv]), origin[vv] ? hO : hN, off)));
                 }
             }
             int best = 0, bestOk = -1;
