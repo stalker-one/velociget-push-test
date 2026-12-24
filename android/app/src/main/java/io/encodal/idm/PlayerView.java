@@ -128,6 +128,8 @@ public class PlayerView extends SurfaceView {
             lastUri = u; lastH = h; lastPos = -1; stuckMs = 0; nudges = 0;
             firstFrameSeen = false;
             readySinceMs = 0;
+            vw = 0;
+            vh = 0;
             if (!internalRestart) { restartsLeft = 2; swVideo = false; }
             readyCb = ready; errorCb = error; readyFired = false; subtitleUri = null;
             Context c = getContext().getApplicationContext();
