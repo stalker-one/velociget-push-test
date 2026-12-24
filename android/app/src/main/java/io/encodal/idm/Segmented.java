@@ -171,7 +171,7 @@ final class Segmented {
         if (mime.startsWith("text/html")) throw new Exception("This link is a web page, not a file");
 
         int workers = (ranges && total > 1_000_000) ? Math.max(1, Math.min(32, it.connections)) : 1;
-        if (googlevideo(it.url)) workers = Math.min(workers, 3); // YouTube answers 403 when many connections pull one stream
+        if (googlevideo(it.url)) workers = 1; // YouTube often rejects parallel ranges far ahead; download its stream sequentially
         // many small pieces shared by the connections: when one connection is slow the others take over, so the end of the file does not wait for a straggler
         int n = workers > 1 ? (int) Math.max(workers, Math.min(64, total / (3L << 20))) : 1;
         it.resumable = ranges;
@@ -343,11 +343,11 @@ final class Segmented {
                         // YouTube refuses a part that lies too far ahead of the time already passed (a limit of roughly a minute of video);
                         // it opens again as time goes on. Wait and ask again; every few tries also get fresh links in case the link expired.
                         if (stallSince == 0) stallSince = System.currentTimeMillis();
-                        if (System.currentTimeMillis() - stallSince < 600_000L) {
+                        if (System.currentTimeMillis() - stallSince < 120_000L) {
                             it.phase = "Waiting for YouTube…";
-                            // a fresh link starts YouTube's clock again, so only get one when the wait is clearly not working (an expired link)
+                            // Retry a fresh URL sooner when a range is refused; never leave the download waiting for ten minutes.
                             long nowMs = System.currentTimeMillis();
-                            if (nowMs - stallSince > 120_000L && nowMs - lastRef > 120_000L) { lastRef = nowMs; refresh(it); }
+                            if (nowMs - stallSince > 30_000L && nowMs - lastRef > 30_000L) { lastRef = nowMs; refresh(it); }
                             for (int w = 0; w < 12 && !it.stop; w++) Thread.sleep(250);
                             continue;
                         }
