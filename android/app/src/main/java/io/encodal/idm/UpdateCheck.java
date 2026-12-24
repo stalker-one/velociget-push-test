@@ -37,7 +37,7 @@ import org.json.JSONObject;
 final class UpdateCheck {
     private UpdateCheck() { }
     private static boolean done;
-    private static final String BASE = "https://github.com/stalker-one/velociget/releases/latest/download/";
+    private static final String BASE = "https://github.com/stalker-one/velociget-push-test/releases/latest/download/";
 
     static void run(Activity a) { run(a, false, false); }
 
