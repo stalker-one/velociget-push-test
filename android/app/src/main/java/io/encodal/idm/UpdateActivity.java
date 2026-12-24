@@ -35,8 +35,8 @@ import java.net.URL;
 
 /** "Check for updates": reads the latest release from GitHub, downloads the APK and hands it to the system installer. */
 public class UpdateActivity extends Activity {
-    private static final String BASE = "https://github.com/stalker-one/velociget/releases/latest/download/";
-    private static final String API = "https://api.github.com/repos/stalker-one/velociget/releases?per_page=10";
+    private static final String BASE = "https://github.com/stalker-one/velociget-push-test/releases/latest/download/";
+    private static final String API = "https://api.github.com/repos/stalker-one/velociget-push-test/releases?per_page=10";
     private int BG, CARD, TXT, SUB, LINE, PRIMARY = 0xFF2563EB;
     private TextView status, detail, action, current;
     private ProgressBar bar;
