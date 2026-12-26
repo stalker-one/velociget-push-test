@@ -623,7 +623,7 @@ public class YouTubeActivity extends Activity {
         prefetching = true;
         new Thread(() -> {
             try {
-                Extractor.Info in = PyEngine.probe(this, page);
+                Extractor.Info in = Resolver.get(this, page, false);
                 Extractor.Fmt best = null;
                 for (Extractor.Fmt f : in.fmts) {
                     if (!f.audio || f.hls || f.url.isEmpty()) continue;

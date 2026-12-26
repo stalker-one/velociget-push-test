@@ -568,8 +568,8 @@ final class Segmented {
             }
             final int workers = Math.max(1, Math.min(n, it.connections));
             final java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger(0);
-            final boolean[] globalStall = new boolean[1];
-            final boolean[] watchDone = new boolean[1];
+            final java.util.concurrent.atomic.AtomicBoolean globalStall = new java.util.concurrent.atomic.AtomicBoolean(false);
+            final java.util.concurrent.atomic.AtomicBoolean watchDone = new java.util.concurrent.atomic.AtomicBoolean(false);
             final boolean isYtDl = googlevideo(it.url) && it.page != null && !it.page.isEmpty();
             Thread stallWatch = null;
             if (isYtDl) {
@@ -577,9 +577,9 @@ final class Segmented {
                     long lastBytes = it.done();
                     long lastMove = System.currentTimeMillis();
                     boolean triedRefresh = false;
-                    while (!watchDone[0] && !it.stop && !it.cancel) {
+                    while (!watchDone.get() && !it.stop && !it.cancel) {
                         try { Thread.sleep(2000); } catch (InterruptedException ie) { return; }
-                        if (watchDone[0] || it.stop || it.cancel) return;
+                        if (watchDone.get() || it.stop || it.cancel) return;
                         long curBytes = it.done();
                         long nowMs = System.currentTimeMillis();
                         if (curBytes > lastBytes) {
@@ -595,7 +595,7 @@ final class Segmented {
                             it.phase = "Reconnecting…";
                             new Thread(() -> refresh(it, -1, true)).start();
                         } else if (idle >= 26_000L) {
-                            globalStall[0] = true;
+                            globalStall.set(true);
                             it.phase = "Switching to backup downloader…";
                             it.stop = true;
                             return;
@@ -619,7 +619,7 @@ final class Segmented {
                 ts[i].start();
             }
             for (Thread t : ts) t.join();
-            watchDone[0] = true;
+            watchDone.set(true);
             if (stallWatch != null) stallWatch.interrupt();
             if (audioT != null) audioT.join(12_000);
             ch.close();
@@ -628,7 +628,7 @@ final class Segmented {
             if (it.cancel) {
                 drop(ctx, it.uri);
                 it.state = Item.CANCELED;
-            } else if ((globalStall[0] || (failure[0] != null && isYt403(failure[0]))) && !it.cancel && isYtDl) {
+            } else if ((globalStall.get() || (failure[0] != null && isYt403(failure[0]))) && !it.cancel && isYtDl) {
                 runYtdlpFallback(ctx, it);
             } else if (failure[0] != null) {
                 it.error = String.valueOf(failure[0].getMessage());
