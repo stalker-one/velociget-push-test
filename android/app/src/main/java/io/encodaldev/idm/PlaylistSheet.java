@@ -59,6 +59,7 @@ final class PlaylistSheet {
     }
 
     private static String labelFor(int h) {
+        if (h >= 4320) return "8K (" + h + "p)";
         if (h >= 2160) return "Ultra HD (" + h + "p)";
         if (h >= 1440) return "2K (" + h + "p)";
         if (h >= 1080) return "Full HD (" + h + "p)";

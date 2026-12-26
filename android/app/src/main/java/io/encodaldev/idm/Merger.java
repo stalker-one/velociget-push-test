@@ -91,14 +91,15 @@ final class Merger {
                                 long reqEnd = yt ? Math.min(end, pos + chunk - 1) : end;
                                 HttpURLConnection c = Segmented.open(it.audioUrl, pos, reqEnd, 8, it.audioHeaders, triedQuery);
                                 int code = c.getResponseCode();
-                                if (code != 206) {
+                                boolean rangeOk = (code == 206) || (triedQuery && code == 200);
+                                if (!rangeOk) {
                                     c.disconnect();
                                     if (code == 403 && yt) {
                                         if (chunk > 512L * 1024) { chunk = 512L * 1024; continue; }
                                         if (!triedQuery) { triedQuery = true; continue; }
                                         long nowMs = System.currentTimeMillis();
                                         if (stall0[pi] == 0) stall0[pi] = nowMs;
-                                        if (nowMs - stall0[pi] < 90_000L) {
+                                        if (nowMs - stall0[pi] < 120_000L) {
                                             if (nowMs - lastRef[pi] > 10_000L) {
                                                 lastRef[pi] = nowMs;
                                                 if (Segmented.refresh(it, pos, true)) triedQuery = false;
@@ -110,13 +111,27 @@ final class Merger {
                                     throw new Exception("Audio server answered " + code);
                                 }
                                 stall0[pi] = 0;
+                                long wantBytes = reqEnd >= pos ? (reqEnd - pos + 1) : Long.MAX_VALUE;
+                                long readSoFar = 0;
+                                long winT = System.nanoTime(), winB = 0;
                                 try (InputStream in = c.getInputStream()) {
-                                    int n;
-                                    while (!it.stop && (n = in.read(b)) > 0) {
+                                    while (!it.stop && readSoFar < wantBytes) {
+                                        int ask = (int) Math.min(b.length, wantBytes - readSoFar);
+                                        int n = in.read(b, 0, ask);
+                                        if (n <= 0) break;
                                         synchronized (raf) { raf.seek(pos); raf.write(b, 0, n); }
                                         pos += n;
+                                        readSoFar += n;
                                         savedPos[pi] = pos;
                                         it.auxDone = got.addAndGet(n);
+                                        if (yt) {
+                                            winB += n;
+                                            long el = System.nanoTime() - winT;
+                                            if (el >= 4_000_000_000L) {
+                                                if (winB * 1_000_000_000L / el < 40_000) throw new java.io.IOException("slow audio connection");
+                                                winT = System.nanoTime(); winB = 0;
+                                            }
+                                        }
                                     }
                                 }
                                 c.disconnect();

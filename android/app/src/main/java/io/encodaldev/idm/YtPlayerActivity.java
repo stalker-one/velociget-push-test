@@ -820,15 +820,15 @@ public class YtPlayerActivity extends Activity {
                 spinner.setVisibility(View.GONE);
                 String why = pv.lastError();
                 final String pg = getIntent().getStringExtra("page");
-                if (refreshTries < 12 && pg != null && !pg.isEmpty() && (Segmented.googlevideo(src) || src.contains(".m3u8"))) {
+                if (refreshTries < 12 && pg != null && !pg.isEmpty() && src.startsWith("http") && (Segmented.googlevideo(src) || src.contains(".m3u8"))) {
                     final int attempt = ++refreshTries;
                     resumeAtMs = Math.max(0, pv.getCurrentPosition());
                     spinner.setVisibility(View.VISIBLE);
-                    say(attempt == 1 ? "Getting a fresh link…" : "Trying another stream source…", 4500);
+                    say(attempt == 1 ? "Switching to a smoother link…" : "Trying backup stream…", 4500);
                     final String au0 = curAudio;
                     if (triedClients.size() >= 6) triedClients.clear();
                     final java.util.Set<String> skip = new java.util.LinkedHashSet<>(triedClients);
-                    final boolean allowFallbackHls = attempt >= 3;
+                    final boolean allowFallbackHls = attempt >= 2;
                     new Thread(() -> {
                         final Segmented.Fresh fr = Segmented.freshFor(YtPlayerActivity.this, pg, src, au0, 0, skip, allowFallbackHls);
                         runOnUiThread(() -> {

@@ -19,7 +19,8 @@ import java.util.Map;
  */
 @UnstableApi
 final class YtChunked implements DataSource {
-    private static final long CHUNK = 2L * 1024 * 1024;
+    private static final long CHUNK = 4L * 1024 * 1024;
+    private static final long MID_CHUNK = 2L * 1024 * 1024;
     private static final long SMALL_CHUNK = 512L * 1024;
 
     static boolean applies(Uri u) {
@@ -99,17 +100,20 @@ final class YtChunked implements DataSource {
             } catch (androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException e) {
                 try { upstream.close(); } catch (IOException ignored) { }
                 if (e.responseCode != 403) throw e;
-                // Step down to smaller chunk, then try YouTube's range= query parameter once before failing so the player refreshes promptly.
-                if (step == 0 && curChunk > SMALL_CHUNK) {
-                    curChunk = SMALL_CHUNK;
-                    step++;
+                // Step down to smaller chunk, then try YouTube's range= query parameter before dropping to 512 KB and retrying once (including at byte 0).
+                if (step == 0 && curChunk > MID_CHUNK) {
+                    curChunk = MID_CHUNK;
+                    step = 1;
                 } else if (step <= 1 && !useQueryRange) {
                     useQueryRange = true;
-                    curChunk = SMALL_CHUNK;
+                    curChunk = MID_CHUNK;
                     step = 2;
-                } else if (step == 2 && pos > 0) {
+                } else if (step == 2 && curChunk > SMALL_CHUNK) {
+                    curChunk = SMALL_CHUNK;
                     step = 3;
-                    try { Thread.sleep(600); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new java.io.InterruptedIOException(); }
+                } else if (step == 3) {
+                    step = 4;
+                    try { Thread.sleep(350); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new java.io.InterruptedIOException(); }
                 } else {
                     throw e;
                 }

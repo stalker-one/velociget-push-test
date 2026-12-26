@@ -51,6 +51,7 @@ final class Segmented {
     private static final java.util.Map<Integer, java.util.Set<String>> BAD_CLIENTS = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.Map<Integer, String> CUR_CLIENT = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.Map<Integer, Boolean> USE_QUERY_RANGE = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<Integer, java.util.concurrent.atomic.AtomicBoolean> REFRESHING = new java.util.concurrent.ConcurrentHashMap<>();
 
     static final class Fresh {
         final String url, headers, audioUrl, audioHeaders, client;
@@ -166,7 +167,9 @@ final class Segmented {
             Extractor.Info in = Extractor.resolveYouTube(page, skipClients, verifyAt);
             Fresh fr = pickMatch(in, vi, ai, allowHls);
             if (fr != null) {
-                if (fr.hls || checkOffset(fr.url, fr.headers, verifyAt)) return fr;
+                boolean vOk = fr.hls || checkOffset(fr.url, fr.headers, verifyAt);
+                boolean aOk = fr.hls || fr.audioUrl == null || fr.audioUrl.isEmpty() || checkOffset(fr.audioUrl, fr.audioHeaders, 0);
+                if (vOk && aOk) return fr;
                 fallback = fr;
             }
         } catch (Throwable ignored) { }
@@ -178,7 +181,9 @@ final class Segmented {
                 Extractor.Info pyIn = PyEngine.probe(c, page, skipCsv(skipClients), allowHls);
                 Fresh fr = pickMatch(pyIn, vi, ai, allowHls);
                 if (fr != null) {
-                    if (fr.hls || checkOffset(fr.url, fr.headers, verifyAt)) return fr;
+                    boolean vOk = fr.hls || checkOffset(fr.url, fr.headers, verifyAt);
+                    boolean aOk = fr.hls || fr.audioUrl == null || fr.audioUrl.isEmpty() || checkOffset(fr.audioUrl, fr.audioHeaders, 0);
+                    if (vOk && aOk) return fr;
                     if (fallback == null) fallback = fr;
                 }
             } catch (Throwable ignored) { }
@@ -203,9 +208,12 @@ final class Segmented {
      */
     static boolean refresh(Item it, long failedAt, boolean markBad) {
         if (it.page == null || it.page.isEmpty() || !googlevideo(it.url)) return false;
-        synchronized (it) {
-            if (!markBad && System.currentTimeMillis() - it.refreshedAt < 10_000L) return true;
-            if (markBad && System.currentTimeMillis() - it.refreshedAt < 5_000L) return true;
+        long now = System.currentTimeMillis();
+        if (!markBad && now - it.refreshedAt < 10_000L) return true;
+        if (markBad && now - it.refreshedAt < 4_500L) return true;
+        java.util.concurrent.atomic.AtomicBoolean gate = REFRESHING.computeIfAbsent(it.id, k -> new java.util.concurrent.atomic.AtomicBoolean(false));
+        if (!gate.compareAndSet(false, true)) return false; // another worker is already refreshing; don't freeze all workers on a monitor lock
+        try {
             java.util.Set<String> bad = BAD_CLIENTS.computeIfAbsent(it.id, k -> new java.util.LinkedHashSet<>());
             if (markBad) {
                 String cur = CUR_CLIENT.get(it.id);
@@ -224,6 +232,8 @@ final class Segmented {
             USE_QUERY_RANGE.remove(it.id);
             it.refreshedAt = System.currentTimeMillis();
             return true;
+        } finally {
+            gate.set(false);
         }
     }
 
@@ -248,8 +258,9 @@ final class Segmented {
         for (int i = 0; i <= redirects; i++) {
             HttpURLConnection c = (HttpURLConnection) new URL(reqUrl).openConnection();
             c.setInstanceFollowRedirects(false);
-            c.setConnectTimeout(20000);
-            c.setReadTimeout(30000);
+            boolean isYtHost = googlevideo(reqUrl);
+            c.setConnectTimeout(isYtHost ? 10000 : 20000);
+            c.setReadTimeout(isYtHost ? 12000 : 30000);
             c.setRequestProperty("User-Agent", Prefs.ua.isEmpty() ? UA : Prefs.ua);
             c.setRequestProperty("Accept-Encoding", "identity");
             if (headers != null) {
@@ -375,7 +386,13 @@ final class Segmented {
                 try { total = Long.parseLong(cr0.substring(cr0.indexOf('/') + 1).trim()); ranges = total > 0; } catch (Exception ignored) { }
             }
         } else if (code == 200) {
-            total = probe.getContentLengthLong();
+            if (qRange && yt) {
+                try {
+                    String clParam = Uri.parse(it.url).getQueryParameter("clen");
+                    if (clParam != null) { total = Long.parseLong(clParam.trim()); ranges = total > 0; }
+                } catch (Exception ignored) { }
+            }
+            if (total <= 0) total = probe.getContentLengthLong();
         } else {
             probe.disconnect();
             if (code == 403 && yt) {
@@ -391,7 +408,7 @@ final class Segmented {
         if (mime.startsWith("text/html")) throw new Exception("This link is a web page, not a file");
 
         int workers = (ranges && total > 1_000_000) ? Math.max(1, Math.min(64, it.connections)) : 1;
-        if (yt) workers = Math.min(workers, 4); // balance speed against YouTube's per-stream 403 throttling
+        if (yt) workers = Math.min(workers, 8);
         // many small pieces shared by the connections: when one connection is slow the others take over, so the end of the file does not wait for a straggler
         int n = workers > 1 ? (int) Math.max(workers, Math.min(256, total / (3L << 20))) : 1;
         it.resumable = ranges;
@@ -551,6 +568,43 @@ final class Segmented {
             }
             final int workers = Math.max(1, Math.min(n, it.connections));
             final java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger(0);
+            final boolean[] globalStall = new boolean[1];
+            final boolean[] watchDone = new boolean[1];
+            final boolean isYtDl = googlevideo(it.url) && it.page != null && !it.page.isEmpty();
+            Thread stallWatch = null;
+            if (isYtDl) {
+                stallWatch = new Thread(() -> {
+                    long lastBytes = it.done();
+                    long lastMove = System.currentTimeMillis();
+                    boolean triedRefresh = false;
+                    while (!watchDone[0] && !it.stop && !it.cancel) {
+                        try { Thread.sleep(2000); } catch (InterruptedException ie) { return; }
+                        if (watchDone[0] || it.stop || it.cancel) return;
+                        long curBytes = it.done();
+                        long nowMs = System.currentTimeMillis();
+                        if (curBytes > lastBytes) {
+                            lastBytes = curBytes;
+                            lastMove = nowMs;
+                            triedRefresh = false;
+                            if ("Reconnecting…".equals(it.phase) || "Refreshing link…".equals(it.phase)) it.phase = "";
+                            continue;
+                        }
+                        long idle = nowMs - lastMove;
+                        if (idle >= 10_000L && !triedRefresh) {
+                            triedRefresh = true;
+                            it.phase = "Reconnecting…";
+                            new Thread(() -> refresh(it, -1, true)).start();
+                        } else if (idle >= 26_000L) {
+                            globalStall[0] = true;
+                            it.phase = "Switching to backup downloader…";
+                            it.stop = true;
+                            return;
+                        }
+                    }
+                });
+                stallWatch.setDaemon(true);
+                stallWatch.start();
+            }
             Thread[] ts = new Thread[workers];
             for (int i = 0; i < workers; i++) {
                 ts[i] = new Thread(() -> {
@@ -565,14 +619,16 @@ final class Segmented {
                 ts[i].start();
             }
             for (Thread t : ts) t.join();
-            if (audioT != null) audioT.join();
+            watchDone[0] = true;
+            if (stallWatch != null) stallWatch.interrupt();
+            if (audioT != null) audioT.join(12_000);
             ch.close();
             pfd.close();
 
             if (it.cancel) {
                 drop(ctx, it.uri);
                 it.state = Item.CANCELED;
-            } else if (failure[0] != null && !it.cancel && googlevideo(it.url) && isYt403(failure[0]) && it.page != null && !it.page.isEmpty()) {
+            } else if ((globalStall[0] || (failure[0] != null && isYt403(failure[0]))) && !it.cancel && isYtDl) {
                 runYtdlpFallback(ctx, it);
             } else if (failure[0] != null) {
                 it.error = String.valueOf(failure[0].getMessage());
@@ -618,6 +674,7 @@ final class Segmented {
             BAD_CLIENTS.remove(it.id);
             CUR_CLIENT.remove(it.id);
             USE_QUERY_RANGE.remove(it.id);
+            REFRESHING.remove(it.id);
         }
     }
 
@@ -639,7 +696,9 @@ final class Segmented {
             try {
                 HttpURLConnection c = open(it.url, ranged ? pos : -1, reqEnd, 8, it.headers, useQuery);
                 int code = c.getResponseCode();
-                if (ranged && code != 206) {
+                // YouTube returns HTTP 200 OK (not 206) when byte ranges are passed via the &range= query parameter.
+                boolean rangeOk = (code == 206) || (useQuery && code == 200);
+                if (ranged && !rangeOk) {
                     c.disconnect();
                     if (code == 403 && yt) {
                         if (!triedSmall && chunk > 512L * 1024) {
@@ -671,24 +730,36 @@ final class Segmented {
                     }
                     throw new Exception("YouTube refused the download (" + code + ") at " + (pos >> 20) + " of " + (it.total > 0 ? (it.total >> 20) + " MB" : "?"));
                 }
-                if (code != 200 && code != 206) throw new Exception("Server answered " + code);
+                if (code != 200 && code != 206) { c.disconnect(); throw new Exception("Server answered " + code); }
+                long wantBytes = (ranged && reqEnd >= pos) ? (reqEnd - pos + 1) : Long.MAX_VALUE;
+                if (ranged && useQuery && code == 200 && pos > 0) {
+                    long cl = c.getContentLengthLong();
+                    if (cl > wantBytes * 2) {
+                        c.disconnect();
+                        USE_QUERY_RANGE.remove(it.id);
+                        throw new Exception("Server ignored range request");
+                    }
+                }
                 long before = pos;
                 final long t0 = System.nanoTime();
                 long sent = 0;
                 long winT = System.nanoTime(), winB = 0;
                 try (InputStream in = c.getInputStream()) {
                     int r;
-                    while (!it.stop && (r = in.read(buf)) > 0) {
+                    while (!it.stop && sent < wantBytes) {
+                        int ask = (int) Math.min(buf.length, wantBytes - sent);
+                        r = in.read(buf, 0, ask);
+                        if (r <= 0) break;
                         ch.write(ByteBuffer.wrap(buf, 0, r), pos);
                         pos += r;
                         it.segPos.set(idx, pos);
                         if (!ranged) it.singleDone = pos;
                         sent += r;
-                        if (yt) { // YouTube sometimes slows one connection to a crawl: drop it and ask again, a fresh connection is fast
+                        if (yt) { // YouTube sometimes slows one connection to a crawl: drop it quickly and reopen a fresh socket
                             winB += r;
                             long el = System.nanoTime() - winT;
-                            if (el >= 6_000_000_000L) {
-                                if (winB * 1_000_000_000L / el < 25_000) throw new java.io.IOException("slow connection");
+                            if (el >= 4_000_000_000L) {
+                                if (winB * 1_000_000_000L / el < 60_000) throw new java.io.IOException("slow connection");
                                 winT = System.nanoTime(); winB = 0;
                             }
                         }
@@ -703,7 +774,7 @@ final class Segmented {
                 if (pos > before) {
                     attempts = 0;
                     stallSince = 0;
-                    if ("Waiting for YouTube…".equals(it.phase) || "Refreshing link…".equals(it.phase)) it.phase = "";
+                    if ("Waiting for YouTube…".equals(it.phase) || "Refreshing link…".equals(it.phase) || "Reconnecting…".equals(it.phase)) it.phase = "";
                 }
                 if (it.stop) return;
                 if (!ranged) return;        // the whole file arrived
@@ -714,8 +785,12 @@ final class Segmented {
                 if (it.stop) return;
                 if (pos > startPos) attempts = 0;
                 if (++attempts > 6) throw e;
+                if (googlevideo(it.url) && attempts >= 2) {
+                    it.phase = "Reconnecting…";
+                    if (attempts == 3) refresh(it, pos, true);
+                }
                 if (!ranged) { pos = 0; it.segPos.set(idx, 0); it.singleDone = 0; ch.truncate(0); }
-                Thread.sleep(1200L * attempts);
+                Thread.sleep(700L * attempts);
             }
         }
     }

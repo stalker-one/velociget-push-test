@@ -770,7 +770,9 @@ final class Extractor {
         if (m.find()) id = m.group(1);
         if (id == null) throw new Exception("not a video link");
 
-        String vd = visitor(false);
+        // Fast path: fetch visitor data lazily (only when missing and fast) so quality listing never blocks.
+        String vd = VISITOR;
+        if (vd.isEmpty()) vd = visitor(false, 2500);
         // Build ordered candidate list, excluding any client that just returned 403.
         List<String[]> cands = new ArrayList<>();
         for (String[] c : YT_CLIENTS) {
@@ -779,37 +781,45 @@ final class Extractor {
         }
         if (cands.isEmpty()) Collections.addAll(cands, YT_CLIENTS);
 
-        // Try each candidate client; verify a real byte range past the ~1 MiB / ~55s cliff and apply a PO token if needed.
+        // Try each candidate client; verify a real byte range past the ~1 MiB cliff and apply a PO token if needed.
         Info bestInfo = null;
         int bestOkScore = -1;
         StringBuilder tried = new StringBuilder();
+        final boolean fastList = verifyAt < 0;
 
-        // Fast parallel query first so we get JSON quickly from all candidates.
+        // Query all candidate clients in parallel and keep ALL valid responses sorted by quality + priority.
         String[][] arr = cands.toArray(new String[0][]);
-        Object[] firstBatch = askAll(arr, id, vd);
-        List<Object[]> ordered = new ArrayList<>();
-        if (firstBatch != null && (Integer) firstBatch[2] > 0) ordered.add(firstBatch);
-
-        // Ensure we also have fallback candidates from the other client names if firstBatch is empty or fails range checks.
+        List<Object[]> ordered = askAllList(arr, id, vd, fastList ? 3800 : 6000);
         Set<String> seenNames = new LinkedHashSet<>();
         for (Object[] o : ordered) if (o.length > 3 && o[3] != null) seenNames.add(String.valueOf(o[3]));
 
-        for (String[] c : cands) {
-            if (verifyAt < 0 && ordered.size() >= 1 && bestOkScore >= 2) break;
-            Object[] res = null;
-            if (!seenNames.contains(clientKey(c))) {
-                res = askClient(c, id, vd.isEmpty() ? visitor(true) : vd, 0);
-                if (res != null && (Integer) res[2] > 0) {
-                    ordered.add(res);
-                    seenNames.add(clientKey(c));
-                }
+        // Check already-received parallel answers first (usually finishes in <1.5s total).
+        for (Object[] cur : ordered) {
+            JSONObject cj = (JSONObject) cur[0];
+            String chdr = (String) cur[1];
+            String cname = cur.length > 3 && cur[3] != null ? String.valueOf(cur[3]) : "unknown";
+            Info ci = buildYoutubeInfo(id, cj, chdr, cname, in.url, in.site);
+            if (ci == null || ci.fmts.isEmpty()) continue;
+            int score = applyPot(ci, cj, id, verifyAt);
+            if (tried.length() > 0) tried.append(", ");
+            tried.append(cname.replace("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "TV").replace("WEB_EMBEDDED_PLAYER", "WEB")).append("=").append(score >= 2 ? "ok" : score == 1 ? "partial" : "403");
+            if (score > bestOkScore || (score == bestOkScore && bestInfo == null)) {
+                bestOkScore = score;
+                bestInfo = ci;
             }
-            // Test all newly collected answers so far
-            while (!ordered.isEmpty()) {
-                Object[] cur = ordered.remove(0);
-                JSONObject cj = (JSONObject) cur[0];
-                String chdr = (String) cur[1];
-                String cname = cur.length > 3 && cur[3] != null ? String.valueOf(cur[3]) : "unknown";
+            if (score >= 2) break;
+        }
+
+        // Only query remaining slow/missing clients sequentially if none of the parallel answers passed.
+        if (bestOkScore < 2) {
+            for (String[] c : cands) {
+                if (seenNames.contains(clientKey(c))) continue;
+                Object[] res = askClient(c, id, vd.isEmpty() ? visitor(true, 2500) : vd, 0, fastList ? 5000 : 8000);
+                seenNames.add(clientKey(c));
+                if (res == null || (Integer) res[2] <= 0) continue;
+                JSONObject cj = (JSONObject) res[0];
+                String chdr = (String) res[1];
+                String cname = res.length > 4 && res[4] != null ? String.valueOf(res[4]) : "unknown";
                 Info ci = buildYoutubeInfo(id, cj, chdr, cname, in.url, in.site);
                 if (ci == null || ci.fmts.isEmpty()) continue;
                 int score = applyPot(ci, cj, id, verifyAt);
@@ -819,9 +829,8 @@ final class Extractor {
                     bestOkScore = score;
                     bestInfo = ci;
                 }
-                if (score >= 2) break; // passed ALL checked offsets (including verifyAt / ~15% / end)
+                if (score >= 2) break;
             }
-            if (bestOkScore >= 2) break;
         }
 
         // Last resort: ask from inside the signed-in YouTube WebView (with its cookies & visitor identity).
@@ -1011,13 +1020,16 @@ final class Extractor {
             long clen = m.find() ? Long.parseLong(m.group(1)) : 0;
             if (clen < 256_000L) return 2;
 
+            final boolean fastList = verifyAt < 0;
             List<Long> offs = new ArrayList<>();
             if (verifyAt > 0 && verifyAt < clen - 2048L) offs.add(verifyAt);
             offs.add(0L);
             if (clen > 2_500_000L) offs.add(Math.min(clen - 4096L, 2_000_000L)); // past the ~1 MiB cliff
-            if (clen > 4_000_000L) offs.add(Math.min(clen - 4096L, clen / 6));   // ~16% (past ~55s mark)
-            if (clen > 8_000_000L) offs.add(Math.min(clen - 4096L, clen / 2));   // 50%
-            offs.add(Math.max(0L, clen - 16_384L));                              // end
+            if (!fastList) {
+                if (clen > 4_000_000L) offs.add(Math.min(clen - 4096L, clen / 6));   // ~16% (past ~55s mark)
+                if (clen > 8_000_000L) offs.add(Math.min(clen - 4096L, clen / 2));   // 50%
+                offs.add(Math.max(0L, clen - 16_384L));                              // end
+            }
             // Deduplicate nearby offsets
             List<Long> uniq = new ArrayList<>();
             for (long o : offs) {
@@ -1029,19 +1041,20 @@ final class Extractor {
 
             final String hOrig = test.headers == null ? "" : test.headers;
             final String hAlt = hOrig.contains("Origin:") ? noOrigin(hOrig) : (hOrig + (hOrig.isEmpty() ? "" : "\n") + "Origin: https://www.youtube.com");
+            final int probeMs = fastList ? 2600 : 5000;
 
             // Step 1: fast check with the client's native headers first (no PO token overhead when unnecessary).
-            int plainOk = testOffsets(test.url, hOrig, offs);
+            int plainOk = testOffsets(test.url, hOrig, offs, probeMs);
             if (plainOk == offs.size()) return 2;
 
             // Step 2: try toggling Origin without a token.
-            int altOk = testOffsets(test.url, hAlt, offs);
+            int altOk = testOffsets(test.url, hAlt, offs, probeMs);
             if (altOk == offs.size()) {
                 applyPotChoice(in, "", hAlt);
                 return 2;
             }
 
-            // Step 3: mint BotGuard PO tokens (videoId first, then visitorData) and test with both header modes.
+            // Step 3: mint BotGuard PO tokens (videoId first, then visitorData) with tighter budgets on initial listing.
             String vd = "";
             JSONObject rc = answer == null ? null : answer.optJSONObject("responseContext");
             if (rc != null) vd = rc.optString("visitorData");
@@ -1051,25 +1064,25 @@ final class Extractor {
             String bestHdr = plainOk >= altOk ? hOrig : hAlt;
             int bestOk = Math.max(plainOk, altOk);
 
-            String tokV = PoToken.get(id, 6500);
+            String tokV = PoToken.get(id, fastList ? 2200 : 5000);
             if (!tokV.isEmpty()) {
                 String uV = withPot(test.url, tokV);
-                int vOrig = testOffsets(uV, hOrig, offs);
+                int vOrig = testOffsets(uV, hOrig, offs, probeMs);
                 if (vOrig > bestOk) { bestOk = vOrig; bestPot = tokV; bestHdr = hOrig; }
                 if (bestOk == offs.size()) { applyPotChoice(in, bestPot, bestHdr); return 2; }
-                int vAlt = testOffsets(uV, hAlt, offs);
+                int vAlt = testOffsets(uV, hAlt, offs, probeMs);
                 if (vAlt > bestOk) { bestOk = vAlt; bestPot = tokV; bestHdr = hAlt; }
                 if (bestOk == offs.size()) { applyPotChoice(in, bestPot, bestHdr); return 2; }
             }
 
-            if (!vd.isEmpty()) {
-                String tokD = PoToken.get(vd, 4500);
+            if (!fastList && !vd.isEmpty()) {
+                String tokD = PoToken.get(vd, 3500);
                 if (!tokD.isEmpty() && !tokD.equals(tokV)) {
                     String uD = withPot(test.url, tokD);
-                    int dOrig = testOffsets(uD, hOrig, offs);
+                    int dOrig = testOffsets(uD, hOrig, offs, probeMs);
                     if (dOrig > bestOk) { bestOk = dOrig; bestPot = tokD; bestHdr = hOrig; }
                     if (bestOk == offs.size()) { applyPotChoice(in, bestPot, bestHdr); return 2; }
-                    int dAlt = testOffsets(uD, hAlt, offs);
+                    int dAlt = testOffsets(uD, hAlt, offs, probeMs);
                     if (dAlt > bestOk) { bestOk = dAlt; bestPot = tokD; bestHdr = hAlt; }
                     if (bestOk == offs.size()) { applyPotChoice(in, bestPot, bestHdr); return 2; }
                 }
@@ -1095,7 +1108,7 @@ final class Extractor {
         }
     }
 
-    private static int testOffsets(String url, String headers, List<Long> offs) {
+    private static int testOffsets(String url, String headers, List<Long> offs, int timeoutMs) {
         if (offs.isEmpty()) return 0;
         ExecutorService px = Executors.newFixedThreadPool(Math.min(6, offs.size()));
         List<Future<Integer>> fut = new ArrayList<>();
@@ -1104,7 +1117,7 @@ final class Extractor {
         try {
             for (Future<Integer> f : fut) {
                 try {
-                    int code = f.get(7, TimeUnit.SECONDS);
+                    int code = f.get(timeoutMs, TimeUnit.MILLISECONDS);
                     if (code == 206 || code == 200) ok++;
                 } catch (Exception ignored) { }
             }
@@ -1126,61 +1139,78 @@ final class Extractor {
 
     /** A visitor identity as the YouTube app has one; sessions that carry it are flagged far less often. */
     private static String visitor(boolean fresh) {
+        return visitor(fresh, 5000);
+    }
+
+    private static String visitor(boolean fresh, int timeoutMs) {
         long now = System.currentTimeMillis();
         if (!fresh && !VISITOR.isEmpty() && now - VISITOR_AT < 20 * 60_000L) return VISITOR;
         try {
-            Resp r = fetch("https://www.youtube.com/sw.js_data", "", true, false, null, 400_000);
-            if (r.body != null) {
-                Matcher m = Pattern.compile("\"(Cg[A-Za-z0-9_%=\\-]{10,})\"").matcher(new String(r.body, "UTF-8"));
-                if (m.find()) { VISITOR = m.group(1); VISITOR_AT = now; return VISITOR; }
+            HttpURLConnection c = (HttpURLConnection) new URL("https://www.youtube.com/sw.js_data").openConnection();
+            c.setConnectTimeout(timeoutMs);
+            c.setReadTimeout(timeoutMs);
+            c.setRequestProperty("User-Agent", UA);
+            c.setRequestProperty("Accept-Encoding", "identity");
+            if (c.getResponseCode() == 200) {
+                try (InputStream in = c.getInputStream()) {
+                    ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0 && bo.size() < 250_000) bo.write(buf, 0, n);
+                    Matcher m = Pattern.compile("\"(Cg[A-Za-z0-9_%=\\-]{10,})\"").matcher(new String(bo.toByteArray(), "UTF-8"));
+                    if (m.find()) { VISITOR = m.group(1); VISITOR_AT = now; c.disconnect(); return VISITOR; }
+                }
             }
+            c.disconnect();
         } catch (Exception ignored) { }
         return fresh ? "" : VISITOR;
     }
 
-    private static Object[] askAll(String[][] clients, String id, String visitorData) {
+    private static List<Object[]> askAllList(String[][] clients, String id, String visitorData, int maxWaitMs) {
         final java.util.concurrent.ExecutorService px = java.util.concurrent.Executors.newFixedThreadPool(clients.length);
         java.util.concurrent.ExecutorCompletionService<Object[]> cs = new java.util.concurrent.ExecutorCompletionService<>(px);
         final String vid = id, vd = visitorData == null ? "" : visitorData;
         for (int i = 0; i < clients.length; i++) {
             final int prio = i;
             final String[] c = clients[i];
-            cs.submit(() -> askClient(c, vid, vd, prio));
+            cs.submit(() -> askClient(c, vid, vd, prio, maxWaitMs + 1200));
         }
-        JSONObject j = null;
-        String hdr = "";
-        String winClient = "";
-        int bestScore = -1;
-        int bestPrio = Integer.MAX_VALUE;
-        long firstAt = 0;
+        List<Object[]> results = new ArrayList<>();
+        long firstRichAt = 0;
         long t0 = System.currentTimeMillis();
         try {
             for (int done = 0; done < clients.length; done++) {
-                java.util.concurrent.Future<Object[]> fu = cs.poll(Math.max(50, 7000 - (System.currentTimeMillis() - t0)), java.util.concurrent.TimeUnit.MILLISECONDS);
+                long left = maxWaitMs - (System.currentTimeMillis() - t0);
+                if (left <= 0) break;
+                java.util.concurrent.Future<Object[]> fu = cs.poll(Math.max(50, left), java.util.concurrent.TimeUnit.MILLISECONDS);
                 if (fu == null) break;
                 Object[] res;
                 try { res = fu.get(); } catch (Exception e) { continue; }
-                if (res == null) continue;
+                if (res == null || (Integer) res[2] <= 0) continue;
                 int sc = (Integer) res[2];
                 int pr = (Integer) res[3];
-                if (j == null || sc > bestScore || (sc == bestScore && pr < bestPrio)) {
-                    j = (JSONObject) res[0];
-                    hdr = (String) res[1];
-                    winClient = res.length > 4 && res[4] != null ? String.valueOf(res[4]) : "";
-                    bestScore = sc;
-                    bestPrio = pr;
-                }
-                if (sc > 0 && firstAt == 0) firstAt = System.currentTimeMillis();
-                if (bestScore >= 3 && bestPrio == 0) break;
-                if (bestScore > 0 && System.currentTimeMillis() - firstAt > 500) break;
+                String key = res.length > 4 && res[4] != null ? String.valueOf(res[4]) : "";
+                results.add(new Object[]{res[0], res[1], sc, key, pr});
+                if (sc >= 3 && firstRichAt == 0) firstRichAt = System.currentTimeMillis();
+                if (sc >= 3 && pr <= 2) break;
+                if (firstRichAt > 0 && System.currentTimeMillis() - firstRichAt > 350) break;
             }
         } catch (InterruptedException ignored) { }
         px.shutdownNow();
-        return j == null ? null : new Object[]{j, hdr, Math.max(0, bestScore), winClient};
+        Collections.sort(results, (a, b) -> {
+            int pa = (Integer) a[4], pb = (Integer) b[4];
+            int sa = (Integer) a[2], sb = (Integer) b[2];
+            boolean aGood = sa >= 3, bGood = sb >= 3;
+            if (aGood != bGood) return aGood ? -1 : 1;
+            int pc = Integer.compare(pa, pb);
+            return pc != 0 ? pc : Integer.compare(sb, sa);
+        });
+        return results;
     }
 
     /** One question to the YouTube player service as one particular app. Returns {json, streamHeaders, score, priority, clientKey}. */
-    private static Object[] askClient(String[] c, String id, String visitorData, int prio) {
+    private static Object[] askClient(String[] c, String id, String visitorData, int prio, int timeoutMs) {
+        HttpURLConnection conn = null;
         try {
             JSONObject client = new JSONObject().put("clientName", c[0]).put("clientVersion", c[1]).put("hl", "en").put("gl", "US");
             if (!visitorData.isEmpty()) client.put("visitorData", visitorData);
@@ -1191,11 +1221,30 @@ final class Extractor {
             if (c[0].contains("EMBEDDED")) ctx.put("thirdParty", new JSONObject().put("embedUrl", "https://www.youtube.com/watch?v=" + id));
             JSONObject body = new JSONObject().put("context", ctx).put("videoId", id).put("contentCheckOk", true).put("racyCheckOk", true);
             boolean webOrTv = c[0].contains("WEB") || c[0].startsWith("TV");
-            String h = "User-Agent: " + c[3] + "\nX-YouTube-Client-Name: " + c[2] + "\nX-YouTube-Client-Version: " + c[1] + (webOrTv ? "\nOrigin: https://www.youtube.com" : "") + (visitorData.isEmpty() ? "" : "\nX-Goog-Visitor-Id: " + visitorData);
             String streamHdr = "User-Agent: " + c[3] + (webOrTv ? "\nOrigin: https://www.youtube.com" : "");
-            Resp r = fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", h, true, false, body.toString());
-            if (r.body == null) return null;
-            JSONObject cand = new JSONObject(new String(r.body, "UTF-8"));
+            conn = (HttpURLConnection) new URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").openConnection();
+            conn.setConnectTimeout(Math.max(4000, timeoutMs));
+            conn.setReadTimeout(Math.max(5000, timeoutMs));
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            conn.setRequestProperty("User-Agent", c[3]);
+            conn.setRequestProperty("X-YouTube-Client-Name", c[2]);
+            conn.setRequestProperty("X-YouTube-Client-Version", c[1]);
+            if (webOrTv) conn.setRequestProperty("Origin", "https://www.youtube.com");
+            if (!visitorData.isEmpty()) conn.setRequestProperty("X-Goog-Visitor-Id", visitorData);
+            byte[] payload = body.toString().getBytes("UTF-8");
+            try (OutputStream o = conn.getOutputStream()) { o.write(payload); }
+            int code = conn.getResponseCode();
+            if (code >= 400) return null;
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            try (InputStream in = conn.getInputStream()) {
+                byte[] buf = new byte[32768];
+                int n;
+                while ((n = in.read(buf)) > 0 && bo.size() < 4_000_000) bo.write(buf, 0, n);
+            }
+            JSONObject cand = new JSONObject(new String(bo.toByteArray(), "UTF-8"));
             JSONObject sd0 = cand.optJSONObject("streamingData");
             java.util.Set<Integer> hs = new java.util.HashSet<>();
             if (sd0 != null) {
@@ -1210,6 +1259,8 @@ final class Extractor {
             return new Object[]{cand, streamHdr, hs.size(), prio, clientKey(c)};
         } catch (Exception e) {
             return null;
+        } finally {
+            if (conn != null) try { conn.disconnect(); } catch (Throwable ignored) { }
         }
     }
 

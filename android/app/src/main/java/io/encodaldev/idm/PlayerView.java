@@ -60,9 +60,12 @@ public class PlayerView extends SurfaceView {
                     int pos = (int) ex.getCurrentPosition();
                     boolean local = lastUri != null && !"http".equals(lastUri.getScheme()) && !"https".equals(lastUri.getScheme());
                     boolean want = ex.getPlayWhenReady() && (st == Player.STATE_READY || (local && st == Player.STATE_BUFFERING));
-                    if (want && pos == lastPos) stuckMs += 600; else stuckMs = 0;
+                    if (want && pos == lastPos) stuckMs += 600; else { stuckMs = 0; if (pos != lastPos) nudges = 0; }
                     lastPos = pos;
-                    if (stuckMs >= (st == Player.STATE_READY ? 3000 : 5000)) {
+                    boolean uhd = vw >= 2560 || vh >= 1440;
+                    int readyWait = uhd ? 6000 : 3500;
+                    int bufWait = uhd ? 10000 : 6000;
+                    if (stuckMs >= (st == Player.STATE_READY ? readyWait : bufWait)) {
                         stuckMs = 0;
                         nudges++;
                         if (nudges <= 2) {
@@ -114,7 +117,7 @@ public class PlayerView extends SurfaceView {
             Context c = getContext().getApplicationContext();
 
             DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
-                    .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(20000).setReadTimeoutMs(45000);
+                    .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(12000).setReadTimeoutMs(18000);
             if (h != null && !h.isEmpty()) {
                 Map<String, String> copy = new HashMap<>(h);
                 String ua = null;
@@ -141,7 +144,10 @@ public class PlayerView extends SurfaceView {
                         });
 
                 DefaultLoadControl lc = new DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(20000, 90000, 800, 2000).setBackBuffer(30000, true).setPrioritizeTimeOverSizeThresholds(true).build();
+                        .setBufferDurationsMs(15000, 45000, 1000, 2500)
+                        .setBackBuffer(15000, true)
+                        .setPrioritizeTimeOverSizeThresholds(false)
+                        .build();
 
                 ex = new ExoPlayer.Builder(c).setRenderersFactory(rf).setMediaSourceFactory(msf).setLoadControl(lc)
                         .setHandleAudioBecomingNoisy(true).build();
@@ -200,7 +206,7 @@ public class PlayerView extends SurfaceView {
                 DataSource.Factory adf = df;
                 if (audioSlaveHeaders != null && !audioSlaveHeaders.isEmpty()) {
                     DefaultHttpDataSource.Factory ahttp = new DefaultHttpDataSource.Factory()
-                            .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(20000).setReadTimeoutMs(45000);
+                            .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(12000).setReadTimeoutMs(18000);
                     Map<String, String> acopy = new HashMap<>(audioSlaveHeaders);
                     String aua = null;
                     for (String k : new ArrayList<>(acopy.keySet())) if (k.equalsIgnoreCase("User-Agent")) aua = acopy.remove(k);
@@ -209,7 +215,9 @@ public class PlayerView extends SurfaceView {
                     adf = YtChunked.wrap(new DefaultDataSource.Factory(c, ahttp));
                 }
                 MediaSource v = msf.createMediaSource(item);
-                MediaSource a = new ProgressiveMediaSource.Factory(adf).createMediaSource(MediaItem.fromUri(Uri.parse(audioSlave)));
+                MediaSource a = new ProgressiveMediaSource.Factory(adf, new androidx.media3.extractor.DefaultExtractorsFactory()
+                        .setMp4ExtractorFlags(androidx.media3.extractor.mp4.Mp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS))
+                        .createMediaSource(MediaItem.fromUri(Uri.parse(audioSlave)));
                 ex.setMediaSource(new MergingMediaSource(v, a));
             } else {
                 ex.setMediaSource(msf.createMediaSource(item)); // the source of this video, with its own headers

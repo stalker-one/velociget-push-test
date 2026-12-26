@@ -1180,12 +1180,14 @@ public class YtDownloadsActivity extends Activity {
         switch (it.state) {
             case Item.DOWNLOADING: {
                 String line = size;
-                if (sp != null && sp[2] > 0) {
+                if (sp != null && sp[2] >= 1024) {
                     line += "  •  " + MainActivity.sizeText(sp[2]) + "/s";
-                    if (it.total > done && sp[2] >= 100) {
+                    if (it.total > done) {
                         long etaSec = (it.total - done) / sp[2];
-                        if (etaSec > 0 && etaSec < 99L * 3600) line += "  •  ~" + clock(etaSec * 1000) + " left";
+                        if (etaSec > 0 && etaSec < 24L * 3600) line += "  •  ~" + clock(etaSec * 1000) + " left";
                     }
+                } else if (sp != null && sp[2] > 0 && (it.phase == null || it.phase.isEmpty())) {
+                    line += "  •  Waiting…";
                 }
                 return (it.phase != null && !it.phase.isEmpty() ? it.phase + "  •  " : "") + line;
             }

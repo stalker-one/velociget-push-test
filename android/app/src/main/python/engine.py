@@ -46,7 +46,7 @@ def probe(url, cookiefile=None, upd=None, skip_clients=None, include_hls=False):
         "no_warnings": True,
         "skip_download": True,
         "noplaylist": True,
-        "socket_timeout": 25,
+        "socket_timeout": 12,
         "source_address": "0.0.0.0",  # IPv4 only: some mobile networks stall on IPv6
         "extractor_args": {"youtube": {"skip": ["translated_subs"] if include_hls else ["hls", "dash", "translated_subs"]}},
         "extractor_retries": 1,
@@ -62,7 +62,7 @@ def probe(url, cookiefile=None, upd=None, skip_clients=None, include_hls=False):
     win_client = ""
     last = None
     yt = "youtube.com" in url or "youtu.be" in url
-    all_sets = [["tv_simply"], ["web_embedded"], ["android_vr"], ["mweb"], ["tv"], ["ios"], None] if yt else [None]
+    all_sets = [["android_vr"], ["tv_simply"], ["web_embedded"], ["mweb"], ["tv"], ["ios"], None] if yt else [None]
     sets = [s for s in all_sets if not s or s[0].lower() not in skip_set]
     if not sets:
         sets = all_sets
@@ -175,7 +175,7 @@ def download_stream(url, out_path, fmt_id=None, is_audio=False, cookiefile=None,
 
     skip_set = set(c.strip().lower() for c in (skip_clients.split(",") if isinstance(skip_clients, str) else (skip_clients or [])) if c and c.strip())
     yt = "youtube.com" in url or "youtu.be" in url
-    all_sets = [["tv_simply"], ["web_embedded"], ["android_vr"], ["mweb"], ["tv"], ["ios"], None] if yt else [None]
+    all_sets = [["android_vr"], ["tv_simply"], ["web_embedded"], ["mweb"], ["tv"], ["ios"], None] if yt else [None]
     sets = [s for s in all_sets if not s or s[0].lower() not in skip_set]
     if not sets:
         sets = all_sets

@@ -616,14 +616,14 @@ public class MainActivity extends Activity {
                 if (!it.phase.isEmpty()) { stat = it.phase; color = PRIMARY; }
                 else if (it.stop) { stat = "Pausing…"; color = WARN; tint = WARN; }
                 else { stat = tot > 0 ? (pct / 10) + "% · " + sizes : "Downloading · " + sizes; color = PRIMARY; }
-                if (it.speed > 1) {
+                if (it.speed >= 1024) {
                     meta = sizeText((long) it.speed) + "/s";
-                    if (tot > got && it.speed >= 100) {
+                    if (tot > got) {
                         long etaSec = (long) ((tot - got) / it.speed);
-                        if (etaSec > 0 && etaSec < 99L * 3600) meta += " · " + eta(etaSec) + " left";
+                        if (etaSec > 0 && etaSec < 24L * 3600) meta += " · " + eta(etaSec) + " left";
                     }
                     meta += " · " + it.connections + (it.connections == 1 ? " connection" : " connections");
-                } else meta = "Connecting…";
+                } else meta = !it.phase.isEmpty() ? it.phase : "Connecting…";
                 break;
             case Item.PAUSED: stat = (it.error.isEmpty() ? "Paused" : it.error) + " · " + (tot > 0 ? (pct / 10) + "% · " : "") + sizes; color = WARN; tint = WARN; break;
             case Item.DONE: stat = "Complete · " + sizeText(Math.max(tot, got)); color = GOOD; tint = GOOD; pct = 1000; meta = it.error.isEmpty() ? "Saved in Downloads/" + Prefs.folder(this) : it.error; break;
@@ -836,9 +836,9 @@ public class MainActivity extends Activity {
                 if (!"loading".equals(body.getTag())) return;
                 k[0] = Math.min(k[0] + 1, msgs.length - 1);
                 st.setText(msgs[k[0]]);
-                h.postDelayed(this, 1400);
+                h.postDelayed(this, 700);
             }
-        }, 1400);
+        }, 700);
     }
 
     private boolean alive(AlertDialog d) {

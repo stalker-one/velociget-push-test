@@ -84,12 +84,12 @@ final class Resolver {
                 for (Extractor.Fmt f : stRes.fmts) if (!f.audioUrl.isEmpty()) { merged = true; break; }
                 java.util.Set<String> hs = new java.util.HashSet<>();
                 for (Extractor.Fmt f : stRes.fmts) if (f.video && f.label != null && f.label.matches("^\\d+p.*")) hs.add(f.label.replaceAll("^(\\d+)p.*", "$1"));
-                boolean rich = !yt || (merged && hs.size() >= 3);   // YouTube: only answer at once when several qualities came back
-                if (pyDone || (rich && now - stAt > (yt ? 0 : 1500)) || now - stAt > (yt ? 1200 : 6000)) { py.cancel(true); return stRes; }
+                boolean rich = !yt || (merged && hs.size() >= 2);   // return immediately when qualities + audio came back
+                if (pyDone || (rich && now - stAt >= 0) || now - stAt > (yt ? 700 : 4000)) { py.cancel(true); return stRes; }
             }
             if (pyDone && stDone) break;
             if (mb && stDone && weak(stRes, mb) && pyDone) break;
-            if (now - t0 > 40000) break;
+            if (now - t0 > 30000) break;
             Thread.sleep(40);
         }
         py.cancel(true);
