@@ -727,7 +727,11 @@ public class MainActivity extends Activity {
     }
 
     private void startDownload(String url, String headers, String name, String mime, String audio, String audioHeaders, boolean hls) {
-        enqueue(url, headers, name, audio, audioHeaders, hls);
+        startDownload(url, headers, name, mime, audio, audioHeaders, hls, "");
+    }
+
+    private void startDownload(String url, String headers, String name, String mime, String audio, String audioHeaders, boolean hls, String client) {
+        enqueue(url, headers, name, audio, audioHeaders, hls, client);
         urlField.setText("");
         lastClip = url;
         banner.setVisibility(View.GONE);
@@ -735,10 +739,14 @@ public class MainActivity extends Activity {
     }
 
     private void enqueue(String url, String headers, String name, String audio, String audioHeaders) {
-        enqueue(url, headers, name, audio, audioHeaders, false);
+        enqueue(url, headers, name, audio, audioHeaders, false, "");
     }
 
     private void enqueue(String url, String headers, String name, String audio, String audioHeaders, boolean hls) {
+        enqueue(url, headers, name, audio, audioHeaders, hls, "");
+    }
+
+    private void enqueue(String url, String headers, String name, String audio, String audioHeaders, boolean hls, String client) {
         headers = (headers == null ? "" : headers) + advancedHeaders();
         Intent s = new Intent(this, DownloadService.class).setAction(DownloadService.ADD)
                 .putExtra("url", url).putExtra("connections", conns);
@@ -749,6 +757,7 @@ public class MainActivity extends Activity {
         if (!curThumb.isEmpty()) s.putExtra("thumb", curThumb);
         if (!curChan.isEmpty()) s.putExtra("chan", curChan);
         if (!curPage.isEmpty() && url.contains("googlevideo.com")) s.putExtra("page", curPage);
+        if (client != null && !client.isEmpty()) s.putExtra("client", client);
         if (privDl) s.putExtra("priv", true);
         if (ytApp()) s.putExtra("gallery", saveGal);
         startForegroundService(s);
@@ -1318,7 +1327,8 @@ public class MainActivity extends Activity {
         Extractor.Fmt s2 = soundFor(in, p);
         String au = s2 != null ? s2.url : p.audioUrl;
         String ah = s2 != null ? s2.headers : p.audioHeaders;
-        openPreview(p.url, p.headers, p.mime, p.name, au, ah);
+        String cl = p.client != null && !p.client.isEmpty() ? p.client : (in.client == null ? "" : in.client);
+        openPreview(p.url, p.headers, p.mime, p.name, au, ah, cl);
     }
 
     private void startPicked(AlertDialog dlg, Extractor.Info in, Extractor.Fmt f) {
@@ -1328,7 +1338,8 @@ public class MainActivity extends Activity {
         String nm = f.name;
         if (nm != null && !renameTo.isEmpty()) { int d = nm.lastIndexOf('.'); nm = renameTo.replaceAll("[\\\\/:*?\"<>|]+", "_") + (d > 0 ? nm.substring(d) : ""); }
         if (s2 != null && nm != null) { int d = nm.lastIndexOf('.'); nm = d > 0 ? nm.substring(0, d) + " [" + langName(ytLang) + "]" + nm.substring(d) : nm; }
-        startDownload(f.url, f.headers, nm, f.mime, s2 != null ? s2.url : f.audioUrl, s2 != null ? s2.headers : f.audioHeaders, f.hls);
+        String cl = f.client != null && !f.client.isEmpty() ? f.client : (in.client == null ? "" : in.client);
+        startDownload(f.url, f.headers, nm, f.mime, s2 != null ? s2.url : f.audioUrl, s2 != null ? s2.headers : f.audioHeaders, f.hls, cl);
     }
 
     private static String vmQuality(Extractor.Fmt f) {
@@ -1723,7 +1734,8 @@ public class MainActivity extends Activity {
                 Extractor.Fmt s2 = soundFor(in, f);
                 String nm = f.name;
                 if (s2 != null && nm != null) { int d = nm.lastIndexOf('.'); nm = d > 0 ? nm.substring(0, d) + " [" + langName(ytLang) + "]" + nm.substring(d) : nm; }
-                startDownload(f.url, f.headers, nm, f.mime, s2 != null ? s2.url : f.audioUrl, s2 != null ? s2.headers : f.audioHeaders, f.hls);
+                String cl = f.client != null && !f.client.isEmpty() ? f.client : (in.client == null ? "" : in.client);
+                startDownload(f.url, f.headers, nm, f.mime, s2 != null ? s2.url : f.audioUrl, s2 != null ? s2.headers : f.audioHeaders, f.hls, cl);
             }));
             LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2);
             rp.bottomMargin = dp(6);
@@ -1751,6 +1763,10 @@ public class MainActivity extends Activity {
     }
 
     private void openPreview(String uri, String headers, String mime, String title, String audio, String audioHeaders) {
+        openPreview(uri, headers, mime, title, audio, audioHeaders, "");
+    }
+
+    private void openPreview(String uri, String headers, String mime, String title, String audio, String audioHeaders, String client) {
         if (ytApp() && (mime == null || mime.startsWith("video/") || mime.startsWith("audio/") || mime.isEmpty())) {
             java.util.ArrayList<String> u = new java.util.ArrayList<>(), n = new java.util.ArrayList<>();
             u.add(uri);
@@ -1760,10 +1776,12 @@ public class MainActivity extends Activity {
                     .putExtra("headers", headers == null ? "" : headers)
                     .putExtra("audio_uri", audio == null ? "" : audio)
                     .putExtra("audio_headers", audioHeaders == null ? "" : audioHeaders)
+                    .putExtra("client", client == null ? "" : client)
                     .putExtra("page", curPage));
             return;
         }
         startActivity(new Intent(this, PreviewActivity.class).putExtra("audio_uri", audio == null ? "" : audio).putExtra("uri", uri).putExtra("headers", headers == null ? "" : headers)
+                .putExtra("audio_headers", audioHeaders == null ? "" : audioHeaders).putExtra("client", client == null ? "" : client)
                 .putExtra("mime", mime == null ? "" : mime).putExtra("title", title == null ? "" : title).putExtra("page", curPage));
     }
 

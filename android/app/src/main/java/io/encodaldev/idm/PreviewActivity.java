@@ -125,6 +125,9 @@ public class PreviewActivity extends Activity {
         if (in.getBooleanExtra("pipnow", false)) { in.removeExtra("pipnow"); goMiniWindow(); }
     }
     private String uri, mime, title;
+    private String curAudioHeaders = "", curClient = "";
+    private int ytRefreshTries;
+    private final java.util.Set<String> triedClients = new java.util.LinkedHashSet<>();
     private boolean cachedTry;
     private java.util.ArrayList<String> plUris, plNames, plMimes;
     private int plIdx;
@@ -172,6 +175,10 @@ public class PreviewActivity extends Activity {
             title = nm;
         }
         final String headers = getIntent().getStringExtra("headers");
+        curAudioHeaders = getIntent().getStringExtra("audio_headers");
+        if (curAudioHeaders == null) curAudioHeaders = "";
+        curClient = getIntent().getStringExtra("client");
+        if (curClient == null) curClient = "";
         plUris = getIntent().getStringArrayListExtra("pl_uris");
         plNames = getIntent().getStringArrayListExtra("pl_names");
         plMimes = getIntent().getStringArrayListExtra("pl_mimes");
@@ -390,6 +397,7 @@ public class PreviewActivity extends Activity {
         if (subView != null) { stage.removeView(subView); subView = null; }
         ensureSubView();
         engineMode = false; playUri = null; cachedTry = false;
+        ytRefreshTries = 0; triedClients.clear(); curClient = ""; curAudioHeaders = "";
         startEngine(getIntent().getStringExtra("headers"), 0);
     }
 
@@ -950,8 +958,11 @@ public class PreviewActivity extends Activity {
         final String src = playUri != null ? playUri : uri;
         progress.removeCallbacks(tick);
         progress.post(tick);
-        video.audioSlave = getIntent().getStringExtra("audio_uri");
+        String aUri = getIntent().getStringExtra("audio_uri");
+        video.audioSlave = (aUri == null || aUri.isEmpty() || !src.startsWith("http")) ? null : aUri;
+        video.audioSlaveHeaders = (video.audioSlave != null && curAudioHeaders != null && !curAudioHeaders.isEmpty()) ? headerMap(curAudioHeaders) : null;
         boolean ok = video.playMedia(Uri.parse(src), src.startsWith("http") ? headerMap(hdr) : null, startMs > 0 ? startMs : startAtMs, () -> {
+            ytRefreshTries = 0;
             spinner.setVisibility(View.GONE);
             startAtMs = 0;
             renderSeen = true;
@@ -963,6 +974,40 @@ public class PreviewActivity extends Activity {
             if (pendingPip) { pendingPip = false; goMiniWindow(); }
         }, () -> {
             engineMode = false;
+            final String pg = getIntent().getStringExtra("page");
+            if (src.startsWith("http") && pg != null && !pg.isEmpty() && (Segmented.googlevideo(src) || src.contains(".m3u8")) && ytRefreshTries < 6) {
+                final int attempt = ++ytRefreshTries;
+                final int resumeMs = Math.max(0, video.getCurrentPosition());
+                if (curClient != null && !curClient.isEmpty()) triedClients.add(curClient);
+                if (triedClients.size() >= 6) triedClients.clear();
+                final java.util.Set<String> skip = new java.util.LinkedHashSet<>(triedClients);
+                final String au0 = aUri == null ? "" : aUri;
+                spinner.setVisibility(View.VISIBLE);
+                message.setText(attempt == 1 ? "Getting a fresh link…" : "Trying backup stream…");
+                message.setVisibility(View.VISIBLE);
+                new Thread(() -> {
+                    final Segmented.Fresh fr = Segmented.freshFor(PreviewActivity.this, pg, uri, au0, 0, skip, attempt >= 2);
+                    runOnUiThread(() -> {
+                        if (isDestroyed()) return;
+                        if (fr == null) {
+                            message.setVisibility(View.GONE);
+                            if (!cachedTry) { cachedTry = true; cacheAndPlay(hdr); }
+                            else say("This file can't be played.\nTap \"Open with…\" or download it.");
+                            return;
+                        }
+                        if (fr.client != null && !fr.client.isEmpty()) { curClient = fr.client; triedClients.add(fr.client); }
+                        playUri = fr.url;
+                        curAudioHeaders = fr.audioHeaders == null ? "" : fr.audioHeaders;
+                        getIntent().putExtra("headers", fr.headers == null ? "" : fr.headers);
+                        getIntent().putExtra("audio_uri", fr.audioUrl == null ? "" : fr.audioUrl);
+                        getIntent().putExtra("audio_headers", curAudioHeaders);
+                        getIntent().putExtra("client", curClient);
+                        message.setVisibility(View.GONE);
+                        startEngine(fr.headers == null ? "" : fr.headers, resumeMs);
+                    });
+                }).start();
+                return;
+            }
             if (src.startsWith("http") && !cachedTry) { cachedTry = true; cacheAndPlay(hdr); }
             else say("This file can't be played.\nTap \"Open with…\" or download it.");
         });
@@ -995,12 +1040,13 @@ public class PreviewActivity extends Activity {
         message.setVisibility(View.VISIBLE);
         new Thread(() -> {
             try {
+                final String srcUrl = playUri != null ? playUri : uri;
                 final java.io.File f = new java.io.File(getCacheDir(), "preview.mp4");
                 final long chunk = 2L * 1024 * 1024;
                 long pos = 0, total = -1;
                 try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
                     while (total < 0 || pos < total) {
-                        java.net.HttpURLConnection c = Segmented.open(uri, pos, pos + chunk - 1, 8, headers);
+                        java.net.HttpURLConnection c = Segmented.open(srcUrl, pos, pos + chunk - 1, 8, headers);
                         int code = c.getResponseCode();
                         if (code != 206 && code != 200) { c.disconnect(); throw new Exception("HTTP " + code); }
                         String cr = c.getHeaderField("Content-Range");

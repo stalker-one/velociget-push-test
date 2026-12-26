@@ -76,6 +76,9 @@ public class YtPlayerActivity extends Activity {
     private String curHeaders = "";
     private String curAudio = "";
     private String curAudioHeaders = "";
+    private String curClient = "";
+    private String origVideoUrl = "";
+    private String origAudioUrl = "";
     private int lastPlayedIdx = -1;
     private int resumeAtMs;
     private int refreshTries;
@@ -229,6 +232,8 @@ public class YtPlayerActivity extends Activity {
         if (curAudio == null) curAudio = "";
         curAudioHeaders = getIntent().getStringExtra("audio_headers");
         if (curAudioHeaders == null) curAudioHeaders = "";
+        curClient = getIntent().getStringExtra("client");
+        if (curClient == null) curClient = "";
 
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -743,12 +748,16 @@ public class YtPlayerActivity extends Activity {
             refreshTries = 0;
             triedClients.clear();
             resumeAtMs = 0;
+            origVideoUrl = uris.get(at);
             curHeaders = getIntent().getStringExtra("headers");
             if (curHeaders == null) curHeaders = "";
             curAudio = getIntent().getStringExtra("audio_uri");
             if (curAudio == null) curAudio = "";
+            origAudioUrl = curAudio;
             curAudioHeaders = getIntent().getStringExtra("audio_headers");
             if (curAudioHeaders == null) curAudioHeaders = "";
+            curClient = getIntent().getStringExtra("client");
+            if (curClient == null) curClient = "";
         }
         idx = at;
         ended = false;
@@ -825,16 +834,22 @@ public class YtPlayerActivity extends Activity {
                     resumeAtMs = Math.max(0, pv.getCurrentPosition());
                     spinner.setVisibility(View.VISIBLE);
                     say(attempt == 1 ? "Switching to a smoother link…" : "Trying backup stream…", 4500);
-                    final String au0 = curAudio;
+                    // Mark the client that just failed so the very first refresh rotates to a different client.
+                    if (curClient != null && !curClient.isEmpty()) triedClients.add(curClient);
                     if (triedClients.size() >= 6) triedClients.clear();
+                    final String wantV = origVideoUrl != null && !origVideoUrl.isEmpty() ? origVideoUrl : src;
+                    final String wantA = origAudioUrl != null && !origAudioUrl.isEmpty() ? origAudioUrl : curAudio;
                     final java.util.Set<String> skip = new java.util.LinkedHashSet<>(triedClients);
                     final boolean allowFallbackHls = attempt >= 2;
                     new Thread(() -> {
-                        final Segmented.Fresh fr = Segmented.freshFor(YtPlayerActivity.this, pg, src, au0, 0, skip, allowFallbackHls);
+                        final Segmented.Fresh fr = Segmented.freshFor(YtPlayerActivity.this, pg, wantV, wantA, 0, skip, allowFallbackHls);
                         runOnUiThread(() -> {
                             if (token != playToken || isDestroyed()) return;
                             if (fr == null) { spinner.setVisibility(View.GONE); say("This video can't be played" + (why.isEmpty() ? "" : "\n" + why), 8000); return; }
-                            if (fr.client != null && !fr.client.isEmpty()) triedClients.add(fr.client);
+                            if (fr.client != null && !fr.client.isEmpty()) {
+                                curClient = fr.client;
+                                triedClients.add(fr.client);
+                            }
                             uris.set(at, fr.url);
                             curHeaders = fr.headers == null ? "" : fr.headers;
                             curAudio = fr.audioUrl == null ? "" : fr.audioUrl;
@@ -842,6 +857,7 @@ public class YtPlayerActivity extends Activity {
                             getIntent().putExtra("headers", curHeaders);
                             getIntent().putExtra("audio_uri", curAudio);
                             getIntent().putExtra("audio_headers", curAudioHeaders);
+                            getIntent().putExtra("client", curClient);
                             play(at);
                         });
                     }).start();

@@ -10,7 +10,7 @@ final class Item {
     static final int QUEUED = 0, DOWNLOADING = 1, PAUSED = 2, DONE = 3, ERROR = 4, CANCELED = 5;
 
     final int id;
-    String url;
+    volatile String url;
     volatile String name = "";
     volatile String mime = "application/octet-stream";
     volatile long total = -1;
@@ -33,8 +33,27 @@ final class Item {
     volatile long auxDone, auxTotal; // sound track fetched next to the picture track
     volatile boolean audioReady;
     volatile String page = "";    // the web page this came from; used to fetch fresh stream links when YouTube's links expire
+    volatile String client = "";  // YouTube player client that issued the current link pair
     volatile long refreshedAt;
     volatile String headers = ""; // extra request headers (cookies, referer) needed by some sites
+    final Object linkLock = new Object();
+
+    static final class LinkSnap {
+        final String url, headers, audioUrl, audioHeaders, client;
+        LinkSnap(String url, String headers, String audioUrl, String audioHeaders, String client) {
+            this.url = url == null ? "" : url;
+            this.headers = headers == null ? "" : headers;
+            this.audioUrl = audioUrl == null ? "" : audioUrl;
+            this.audioHeaders = audioHeaders == null ? "" : audioHeaders;
+            this.client = client == null ? "" : client;
+        }
+    }
+
+    LinkSnap linkSnap() {
+        synchronized (linkLock) {
+            return new LinkSnap(url, headers, audioUrl, audioHeaders, client);
+        }
+    }
     volatile long[] segStart;
     volatile long[] segEnd;
     volatile AtomicLongArray segPos;
@@ -71,7 +90,7 @@ final class Item {
             JSONObject o = new JSONObject();
             o.put("id", id).put("url", url).put("name", name).put("mime", mime).put("total", total)
                     .put("state", state).put("error", error).put("conns", connections).put("resumable", resumable).put("hls", hls)
-                    .put("uri", uri).put("headers", headers).put("audioUrl", audioUrl).put("audioHeaders", audioHeaders).put("created", created).put("finished", finishedAt).put("list", list).put("lthumb", listThumb).put("ep", ep).put("thumb", thumb).put("priv", priv).put("gal", gallery).put("chan", chan).put("diag", diag).put("page", page);
+                    .put("uri", uri).put("headers", headers).put("audioUrl", audioUrl).put("audioHeaders", audioHeaders).put("created", created).put("finished", finishedAt).put("list", list).put("lthumb", listThumb).put("ep", ep).put("thumb", thumb).put("priv", priv).put("gal", gallery).put("chan", chan).put("diag", diag).put("page", page).put("client", client);
             if (segStart != null && segPos != null) {
                 JSONArray a = new JSONArray(), b = new JSONArray(), c = new JSONArray();
                 for (int i = 0; i < segStart.length; i++) { a.put(segStart[i]); b.put(segEnd[i]); c.put(segPos.get(i)); }
@@ -109,6 +128,7 @@ final class Item {
             it.chan = o.optString("chan");
             it.diag = o.optString("diag");
             it.page = o.optString("page");
+            it.client = o.optString("client");
             if (o.has("ss")) {
                 JSONArray a = o.getJSONArray("ss"), b = o.getJSONArray("se"), c = o.getJSONArray("sp");
                 int n = a.length();

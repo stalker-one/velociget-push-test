@@ -71,9 +71,20 @@ final class Segmented {
 
     private static boolean checkOffset(String url, String headers, long verifyAt) {
         if (verifyAt < 0 || !googlevideo(url)) return true;
+        if (!probeOne(url, headers, verifyAt)) return false;
+        // On preview (verifyAt == 0), also verify past the ~1 MiB PO-token cliff so playback won't die right after opening.
+        if (verifyAt == 0) {
+            Matcher m = Pattern.compile("[?&]clen=(\\d+)").matcher(url == null ? "" : url);
+            long clen = m.find() ? Long.parseLong(m.group(1)) : 0;
+            if (clen > 2_500_000L && !probeOne(url, headers, Math.min(clen - 4096L, 2_000_000L))) return false;
+        }
+        return true;
+    }
+
+    private static boolean probeOne(String url, String headers, long at) {
         HttpURLConnection c = null;
         try {
-            c = open(url, verifyAt, verifyAt + 1023, 4, headers);
+            c = open(url, at, at + 1023, 4, headers);
             int code = c.getResponseCode();
             if (code == 206 || code == 200) {
                 try (InputStream is = c.getInputStream()) { is.read(new byte[256]); }
@@ -157,18 +168,23 @@ final class Segmented {
 
     /** Resolve fresh links while rotating away from failed clients, verifying the failed byte offset, and falling back to yt-dlp. */
     static Fresh freshFor(Context ctx, String page, String vUrl, String aUrl, long verifyAt, java.util.Set<String> skipClients, boolean allowHls) {
+        return freshFor(ctx, page, vUrl, aUrl, verifyAt, skipClients, allowHls, false);
+    }
+
+    static Fresh freshFor(Context ctx, String page, String vUrl, String aUrl, long verifyAt, java.util.Set<String> skipClients, boolean allowHls, boolean forAudio) {
         if (page == null || page.isEmpty()) return null;
         if (ctx != null) { APP = ctx.getApplicationContext(); PoToken.warm(APP); }
         String vi = itag(vUrl), ai = aUrl == null || aUrl.isEmpty() ? "" : itag(aUrl);
+        String wantItag = forAudio && !ai.isEmpty() ? ai : vi;
         Fresh fallback = null;
 
-        // 1. Built-in Extractor with PO-token minting, client rotation, and byte-range verification.
+        // 1. Built-in Extractor with PO-token minting, client rotation, and exact-itag byte-range verification.
         try {
-            Extractor.Info in = Extractor.resolveYouTube(page, skipClients, verifyAt);
+            Extractor.Info in = Extractor.resolveYouTube(page, skipClients, verifyAt, wantItag);
             Fresh fr = pickMatch(in, vi, ai, allowHls);
             if (fr != null) {
-                boolean vOk = fr.hls || checkOffset(fr.url, fr.headers, verifyAt);
-                boolean aOk = fr.hls || fr.audioUrl == null || fr.audioUrl.isEmpty() || checkOffset(fr.audioUrl, fr.audioHeaders, 0);
+                boolean vOk = forAudio || fr.hls || checkOffset(fr.url, fr.headers, verifyAt);
+                boolean aOk = fr.hls || fr.audioUrl == null || fr.audioUrl.isEmpty() || checkOffset(fr.audioUrl, fr.audioHeaders, forAudio ? verifyAt : 0);
                 if (vOk && aOk) return fr;
                 fallback = fr;
             }
@@ -181,8 +197,8 @@ final class Segmented {
                 Extractor.Info pyIn = PyEngine.probe(c, page, skipCsv(skipClients), allowHls);
                 Fresh fr = pickMatch(pyIn, vi, ai, allowHls);
                 if (fr != null) {
-                    boolean vOk = fr.hls || checkOffset(fr.url, fr.headers, verifyAt);
-                    boolean aOk = fr.hls || fr.audioUrl == null || fr.audioUrl.isEmpty() || checkOffset(fr.audioUrl, fr.audioHeaders, 0);
+                    boolean vOk = forAudio || fr.hls || checkOffset(fr.url, fr.headers, verifyAt);
+                    boolean aOk = fr.hls || fr.audioUrl == null || fr.audioUrl.isEmpty() || checkOffset(fr.audioUrl, fr.audioHeaders, forAudio ? verifyAt : 0);
                     if (vOk && aOk) return fr;
                     if (fallback == null) fallback = fr;
                 }
@@ -195,41 +211,69 @@ final class Segmented {
      * Resolve fresh links (matching itag first, then closest matching video/audio stream) together with the winning client's headers.
      */
     static Fresh fresh(String page, String vUrl, String aUrl) {
-        return freshFor(APP, page, vUrl, aUrl, -1, null, false);
+        return freshFor(APP, page, vUrl, aUrl, -1, null, false, false);
     }
 
     static boolean refresh(Item it) {
-        return refresh(it, -1, false);
+        return refresh(it, -1, false, false, null);
     }
 
-    /**
-     * YouTube's file links stop working after a while (or after ~1 MiB / ~55s on PO-token-gated clients).
-     * Rotate to another verified client (with PO token or yt-dlp) and swap links/headers in place.
-     */
     static boolean refresh(Item it, long failedAt, boolean markBad) {
-        if (it.page == null || it.page.isEmpty() || !googlevideo(it.url)) return false;
+        return refresh(it, failedAt, markBad, false, null);
+    }
+
+    static boolean refresh(Item it, long failedAt, boolean markBad, boolean forAudio, String failedUrl) {
+        Item.LinkSnap snap = it.linkSnap();
+        if (it.page == null || it.page.isEmpty() || !googlevideo(snap.url)) return false;
+        // Another worker already swapped in a different URL for this track: retry immediately with zero extra network call.
+        if (failedUrl != null && !failedUrl.isEmpty()) {
+            String curTrackUrl = forAudio ? snap.audioUrl : snap.url;
+            if (!curTrackUrl.isEmpty() && !curTrackUrl.equals(failedUrl)) return true;
+        }
         long now = System.currentTimeMillis();
         if (!markBad && now - it.refreshedAt < 10_000L) return true;
-        if (markBad && now - it.refreshedAt < 4_500L) return true;
+        if (markBad && now - it.refreshedAt < 2_000L) return false;
         java.util.concurrent.atomic.AtomicBoolean gate = REFRESHING.computeIfAbsent(it.id, k -> new java.util.concurrent.atomic.AtomicBoolean(false));
-        if (!gate.compareAndSet(false, true)) return false; // another worker is already refreshing; don't freeze all workers on a monitor lock
+        if (!gate.compareAndSet(false, true)) return false; // another worker is already refreshing; don't freeze all workers
         try {
+            snap = it.linkSnap();
+            if (failedUrl != null && !failedUrl.isEmpty()) {
+                String curTrackUrl = forAudio ? snap.audioUrl : snap.url;
+                if (!curTrackUrl.isEmpty() && !curTrackUrl.equals(failedUrl)) return true;
+            }
             java.util.Set<String> bad = BAD_CLIENTS.computeIfAbsent(it.id, k -> new java.util.LinkedHashSet<>());
-            if (markBad) {
-                String cur = CUR_CLIENT.get(it.id);
-                if (cur != null && !cur.isEmpty()) bad.add(cur);
+            String curClient = CUR_CLIENT.get(it.id);
+            if ((curClient == null || curClient.isEmpty()) && !snap.client.isEmpty()) {
+                curClient = snap.client;
+                CUR_CLIENT.put(it.id, curClient);
+            }
+            if (markBad && curClient != null && !curClient.isEmpty()) {
+                bad.add(curClient);
                 if (bad.size() >= 6) bad.clear(); // allow cycling once every client has been tried
             }
-            Fresh fr = freshFor(APP, it.page, it.url, it.audioUrl, failedAt, bad, false);
+            Fresh fr = freshFor(APP, it.page, snap.url, snap.audioUrl, failedAt, bad, false, forAudio);
             if (fr == null) return false;
-            it.url = fr.url;
-            if (fr.headers != null && !fr.headers.isEmpty()) it.headers = fr.headers;
-            if (fr.audioUrl != null && !it.audioUrl.isEmpty()) {
-                it.audioUrl = fr.audioUrl;
-                if (fr.audioHeaders != null && !fr.audioHeaders.isEmpty()) it.audioHeaders = fr.audioHeaders;
+            synchronized (it.linkLock) {
+                // Only overwrite the track that actually failed (or both on initial/global refresh), keeping URL and headers paired atomically.
+                if (!forAudio) {
+                    it.url = fr.url;
+                    if (fr.headers != null && !fr.headers.isEmpty()) it.headers = fr.headers;
+                    if (failedAt < 0 && fr.audioUrl != null && !it.audioUrl.isEmpty()) {
+                        it.audioUrl = fr.audioUrl;
+                        if (fr.audioHeaders != null && !fr.audioHeaders.isEmpty()) it.audioHeaders = fr.audioHeaders;
+                    }
+                } else {
+                    if (fr.audioUrl != null && !fr.audioUrl.isEmpty()) {
+                        it.audioUrl = fr.audioUrl;
+                        if (fr.audioHeaders != null && !fr.audioHeaders.isEmpty()) it.audioHeaders = fr.audioHeaders;
+                    }
+                }
+                if (fr.client != null && !fr.client.isEmpty()) {
+                    it.client = fr.client;
+                    CUR_CLIENT.put(it.id, fr.client);
+                }
             }
-            if (fr.client != null && !fr.client.isEmpty()) CUR_CLIENT.put(it.id, fr.client);
-            USE_QUERY_RANGE.remove(it.id);
+            if (!forAudio) USE_QUERY_RANGE.remove(it.id);
             it.refreshedAt = System.currentTimeMillis();
             return true;
         } finally {
@@ -348,13 +392,15 @@ final class Segmented {
     private static void prepare(Context ctx, Item it) throws Exception {
         APP = ctx.getApplicationContext();
         PoToken.warm(APP);
-        boolean yt = googlevideo(it.url);
+        Item.LinkSnap s0 = it.linkSnap();
+        if (!s0.client.isEmpty()) CUR_CLIENT.putIfAbsent(it.id, s0.client);
+        boolean yt = googlevideo(s0.url);
         boolean qRange = false;
-        HttpURLConnection probe = open(it.url, 0, 0, 8, it.headers, false);
+        HttpURLConnection probe = open(s0.url, 0, 0, 8, s0.headers, false);
         int code = probe.getResponseCode();
         if (code == 403 && yt) {
             probe.disconnect();
-            probe = open(it.url, 0, 0, 8, it.headers, true);
+            probe = open(s0.url, 0, 0, 8, s0.headers, true);
             code = probe.getResponseCode();
             if (code == 206 || code == 200) {
                 qRange = true;
@@ -364,12 +410,13 @@ final class Segmented {
         if (code == 403 && yt && it.page != null && !it.page.isEmpty()) {
             for (int r = 0; r < 2 && code == 403; r++) {
                 probe.disconnect();
-                if (!refresh(it, 0, true)) break;
-                probe = open(it.url, 0, 0, 8, it.headers, false);
+                if (!refresh(it, 0, true, false, s0.url)) break;
+                s0 = it.linkSnap();
+                probe = open(s0.url, 0, 0, 8, s0.headers, false);
                 code = probe.getResponseCode();
                 if (code == 403) {
                     probe.disconnect();
-                    probe = open(it.url, 0, 0, 8, it.headers, true);
+                    probe = open(s0.url, 0, 0, 8, s0.headers, true);
                     code = probe.getResponseCode();
                     if (code == 206 || code == 200) {
                         qRange = true;
@@ -462,24 +509,32 @@ final class Segmented {
         it.singleDone = startVideoFloor;
         try {
             final long knownAuxTotal = Math.max(0, it.auxTotal);
+            final String skip = skipCsv(BAD_CLIENTS.get(it.id));
             PyEngine.ProgressCb vcb = (dl, tot) -> {
                 if (it.stop || it.cancel) return false;
-                if (dl > it.singleDone) it.singleDone = dl;
+                if (dl > it.singleDone) {
+                    it.singleDone = dl;
+                    it.phase = "Using backup downloader…";
+                } else if (dl > 0 && dl < startVideoFloor) {
+                    it.phase = "Backup downloader catching up (" + MainActivity.sizeText(dl) + " / " + MainActivity.sizeText(startVideoFloor) + ")…";
+                }
                 if (tot > 0 && it.total < tot + knownAuxTotal) it.total = tot + knownAuxTotal;
                 return true;
             };
-            String vPath = PyEngine.downloadStream(ctx, it.page, vf.getAbsolutePath(), itag(it.url), false, null, vcb);
+            Item.LinkSnap sNow = it.linkSnap();
+            String vPath = PyEngine.downloadStream(ctx, it.page, vf.getAbsolutePath(), itag(sNow.url), false, skip, vcb);
             if (vPath == null || !vf.exists() || vf.length() == 0) throw new Exception("Backup downloader returned an empty video file");
             if (it.stop || it.cancel) throw new Exception("stopped");
 
-            if (!it.audioUrl.isEmpty() && !(it.audioReady && af.exists() && af.length() > 0)) {
+            if (!sNow.audioUrl.isEmpty() && !(it.audioReady && af.exists() && af.length() > 0)) {
+                it.phase = "Downloading audio…";
                 PyEngine.ProgressCb acb = (dl, tot) -> {
                     if (it.stop || it.cancel) return false;
                     if (dl > it.auxDone) it.auxDone = dl;
                     if (tot > 0) it.auxTotal = tot;
                     return true;
                 };
-                String aPath = PyEngine.downloadStream(ctx, it.page, af.getAbsolutePath(), itag(it.audioUrl), true, null, acb);
+                String aPath = PyEngine.downloadStream(ctx, it.page, af.getAbsolutePath(), itag(sNow.audioUrl), true, skip, acb);
                 if (aPath != null && af.exists() && af.length() > 0) it.audioReady = true;
             }
             if (it.stop || it.cancel) throw new Exception("stopped");
@@ -573,10 +628,11 @@ final class Segmented {
             final boolean isYtDl = googlevideo(it.url) && it.page != null && !it.page.isEmpty();
             Thread stallWatch = null;
             if (isYtDl) {
+                if (!it.client.isEmpty()) CUR_CLIENT.putIfAbsent(it.id, it.client);
                 stallWatch = new Thread(() -> {
                     long lastBytes = it.done();
                     long lastMove = System.currentTimeMillis();
-                    boolean triedRefresh = false;
+                    int refreshStep = 0;
                     while (!watchDone.get() && !it.stop && !it.cancel) {
                         try { Thread.sleep(2000); } catch (InterruptedException ie) { return; }
                         if (watchDone.get() || it.stop || it.cancel) return;
@@ -585,16 +641,24 @@ final class Segmented {
                         if (curBytes > lastBytes) {
                             lastBytes = curBytes;
                             lastMove = nowMs;
-                            triedRefresh = false;
+                            refreshStep = 0;
                             if ("Reconnecting…".equals(it.phase) || "Refreshing link…".equals(it.phase)) it.phase = "";
                             continue;
                         }
+                        java.util.concurrent.atomic.AtomicBoolean gate = REFRESHING.get(it.id);
+                        boolean refreshing = gate != null && gate.get();
                         long idle = nowMs - lastMove;
-                        if (idle >= 10_000L && !triedRefresh) {
-                            triedRefresh = true;
-                            it.phase = "Reconnecting…";
-                            new Thread(() -> refresh(it, -1, true)).start();
-                        } else if (idle >= 26_000L) {
+                        if (idle >= 10_000L && refreshStep == 0 && !refreshing) {
+                            refreshStep = 1;
+                            it.phase = "Refreshing link…";
+                            final String failUrl = it.linkSnap().url;
+                            new Thread(() -> refresh(it, -1, true, false, failUrl)).start();
+                        } else if (idle >= 22_000L && refreshStep == 1 && !refreshing) {
+                            refreshStep = 2;
+                            it.phase = "Switching client…";
+                            final String failUrl = it.linkSnap().url;
+                            new Thread(() -> refresh(it, -1, true, false, failUrl)).start();
+                        } else if (idle >= 38_000L && !refreshing) {
                             globalStall.set(true);
                             it.phase = "Switching to backup downloader…";
                             it.stop = true;
@@ -690,11 +754,12 @@ final class Segmented {
         long stallSince = 0, lastRef = 0;
         while (!it.stop && (!ranged || pos <= end)) {
             final long startPos = pos;
-            final boolean yt = googlevideo(it.url);
+            final Item.LinkSnap ls = it.linkSnap();
+            final boolean yt = googlevideo(ls.url);
             final long reqEnd = ranged ? (yt ? Math.min(end, pos + chunk - 1) : end) : -1;
             final boolean useQuery = yt && Boolean.TRUE.equals(USE_QUERY_RANGE.get(it.id));
             try {
-                HttpURLConnection c = open(it.url, ranged ? pos : -1, reqEnd, 8, it.headers, useQuery);
+                HttpURLConnection c = open(ls.url, ranged ? pos : -1, reqEnd, 8, ls.headers, useQuery);
                 int code = c.getResponseCode();
                 // YouTube returns HTTP 200 OK (not 206) when byte ranges are passed via the &range= query parameter.
                 boolean rangeOk = (code == 206) || (useQuery && code == 200);
@@ -716,13 +781,13 @@ final class Segmented {
                         if (stallSince == 0) stallSince = nowMs;
                         if (nowMs - stallSince < 120_000L) {
                             it.phase = "Refreshing link…";
-                            if (nowMs - lastRef > 8_000L) {
+                            if (nowMs - lastRef > 5_000L) {
                                 lastRef = nowMs;
-                                if (refresh(it, pos, true)) {
+                                if (refresh(it, pos, true, false, ls.url)) {
                                     triedQuery = false;
                                 }
                             }
-                            for (int w = 0; w < 8 && !it.stop; w++) Thread.sleep(250);
+                            for (int w = 0; w < 6 && !it.stop; w++) Thread.sleep(250);
                             continue;
                         }
                         java.util.Set<String> tried = BAD_CLIENTS.get(it.id);
@@ -785,9 +850,9 @@ final class Segmented {
                 if (it.stop) return;
                 if (pos > startPos) attempts = 0;
                 if (++attempts > 6) throw e;
-                if (googlevideo(it.url) && attempts >= 2) {
+                if (googlevideo(ls.url) && attempts >= 2) {
                     it.phase = "Reconnecting…";
-                    if (attempts == 3) refresh(it, pos, true);
+                    if (attempts == 3) refresh(it, pos, true, false, ls.url);
                 }
                 if (!ranged) { pos = 0; it.segPos.set(idx, 0); it.singleDone = 0; ch.truncate(0); }
                 Thread.sleep(700L * attempts);

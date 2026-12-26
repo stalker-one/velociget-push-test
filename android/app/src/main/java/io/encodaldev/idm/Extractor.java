@@ -741,11 +741,16 @@ final class Extractor {
 
     /** Resolve a YouTube page while optionally skipping failed clients and verifying a specific byte offset. */
     static Info resolveYouTube(String url, Set<String> skipClients, long verifyAt) throws Exception {
+        return resolveYouTube(url, skipClients, verifyAt, null);
+    }
+
+    /** Resolve a YouTube page while optionally skipping failed clients and verifying the exact requested itag/offset. */
+    static Info resolveYouTube(String url, Set<String> skipClients, long verifyAt, String wantItag) throws Exception {
         url = normalize(url);
         Info in = new Info();
         in.url = url;
         in.site = "youtube.com";
-        youtube(url, in, skipClients, verifyAt);
+        youtube(url, in, skipClients, verifyAt, wantItag);
         return in;
     }
 
@@ -761,10 +766,10 @@ final class Extractor {
     private static String clientKey(String[] c) { return c[0] + ":" + c[1]; }
 
     private static void youtube(String url, Info in) throws Exception {
-        youtube(url, in, null, -1);
+        youtube(url, in, null, -1, null);
     }
 
-    private static void youtube(String url, Info in, Set<String> skipClients, long verifyAt) throws Exception {
+    private static void youtube(String url, Info in, Set<String> skipClients, long verifyAt, String wantItag) throws Exception {
         String id = null;
         Matcher m = Pattern.compile("(?:v=|youtu\\.be/|shorts/|embed/|live/)([A-Za-z0-9_-]{11})").matcher(url);
         if (m.find()) id = m.group(1);
@@ -800,7 +805,7 @@ final class Extractor {
             String cname = cur.length > 3 && cur[3] != null ? String.valueOf(cur[3]) : "unknown";
             Info ci = buildYoutubeInfo(id, cj, chdr, cname, in.url, in.site);
             if (ci == null || ci.fmts.isEmpty()) continue;
-            int score = applyPot(ci, cj, id, verifyAt);
+            int score = applyPot(ci, cj, id, verifyAt, wantItag);
             if (tried.length() > 0) tried.append(", ");
             tried.append(cname.replace("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "TV").replace("WEB_EMBEDDED_PLAYER", "WEB")).append("=").append(score >= 2 ? "ok" : score == 1 ? "partial" : "403");
             if (score > bestOkScore || (score == bestOkScore && bestInfo == null)) {
@@ -822,7 +827,7 @@ final class Extractor {
                 String cname = res.length > 4 && res[4] != null ? String.valueOf(res[4]) : "unknown";
                 Info ci = buildYoutubeInfo(id, cj, chdr, cname, in.url, in.site);
                 if (ci == null || ci.fmts.isEmpty()) continue;
-                int score = applyPot(ci, cj, id, verifyAt);
+                int score = applyPot(ci, cj, id, verifyAt, wantItag);
                 if (tried.length() > 0) tried.append(", ");
                 tried.append(cname.replace("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "TV").replace("WEB_EMBEDDED_PLAYER", "WEB")).append("=").append(score >= 2 ? "ok" : score == 1 ? "partial" : "403");
                 if (score > bestOkScore || (score == bestOkScore && bestInfo == null)) {
@@ -856,7 +861,7 @@ final class Extractor {
                     String sh = "User-Agent: " + c[3] + (webOrTv ? "\nOrigin: https://www.youtube.com" : "");
                     Info ci = buildYoutubeInfo(id, cand, sh, "page:" + c[0], in.url, in.site);
                     if (ci == null || ci.fmts.isEmpty()) continue;
-                    int score = applyPot(ci, cand, id, verifyAt);
+                    int score = applyPot(ci, cand, id, verifyAt, wantItag);
                     if (tried.length() > 0) tried.append(", ");
                     tried.append("page:").append(c[0].replace("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "TV").replace("WEB_EMBEDDED_PLAYER", "WEB")).append("=").append(score >= 2 ? "ok" : score == 1 ? "partial" : "403");
                     if (score > bestOkScore) {
@@ -1010,10 +1015,18 @@ final class Extractor {
      * If plain headers fail with 403, try toggled Origin and BotGuard PO tokens (videoId and visitorData) and pick
      * the first variant that succeeds everywhere. Returns 2 = all offsets OK, 1 = partial, 0 = blocked/403.
      */
-    private static int applyPot(final Info in, JSONObject answer, final String id, final long verifyAt) {
+    private static int applyPot(final Info in, JSONObject answer, final String id, final long verifyAt, final String wantItag) {
         try {
             Fmt test = null;
-            for (Fmt f : in.fmts) if (f.url != null && Segmented.googlevideo(f.url) && f.url.contains("clen=") && f.video) { test = f; break; }
+            if (wantItag != null && !wantItag.isEmpty()) {
+                for (Fmt f : in.fmts) {
+                    if (f.url != null && Segmented.googlevideo(f.url) && f.url.contains("itag=" + wantItag) && f.url.contains("clen=")) { test = f; break; }
+                    if (f.audioUrl != null && Segmented.googlevideo(f.audioUrl) && f.audioUrl.contains("itag=" + wantItag) && f.audioUrl.contains("clen=")) {
+                        Fmt af = new Fmt(); af.url = f.audioUrl; af.headers = f.audioHeaders; af.video = false; test = af; break;
+                    }
+                }
+            }
+            if (test == null) for (Fmt f : in.fmts) if (f.url != null && Segmented.googlevideo(f.url) && f.url.contains("clen=") && f.video) { test = f; break; }
             if (test == null) for (Fmt f : in.fmts) if (f.url != null && Segmented.googlevideo(f.url) && f.url.contains("clen=")) { test = f; break; }
             if (test == null) return 1;
             Matcher m = Pattern.compile("[?&]clen=(\\d+)").matcher(test.url);

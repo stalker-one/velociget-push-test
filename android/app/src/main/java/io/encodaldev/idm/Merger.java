@@ -41,12 +41,14 @@ final class Merger {
     static void fetchAudio(final Item it, File to) throws Exception {
         long total = -1;
         try {
-            HttpURLConnection pc = Segmented.open(it.audioUrl, 0, 0, 8, it.audioHeaders);
+            Item.LinkSnap s0 = it.linkSnap();
+            HttpURLConnection pc = Segmented.open(s0.audioUrl, 0, 0, 8, s0.audioHeaders);
             int pcode = pc.getResponseCode();
-            if (pcode == 403 && Segmented.googlevideo(it.audioUrl) && it.page != null && !it.page.isEmpty()) {
+            if (pcode == 403 && Segmented.googlevideo(s0.audioUrl) && it.page != null && !it.page.isEmpty()) {
                 pc.disconnect();
-                if (Segmented.refresh(it, 0, true)) {
-                    pc = Segmented.open(it.audioUrl, 0, 0, 8, it.audioHeaders);
+                if (Segmented.refresh(it, 0, true, true, s0.audioUrl)) {
+                    s0 = it.linkSnap();
+                    pc = Segmented.open(s0.audioUrl, 0, 0, 8, s0.audioHeaders);
                     pcode = pc.getResponseCode();
                 }
             }
@@ -87,9 +89,10 @@ final class Merger {
                         byte[] b = new byte[65536];
                         while (!it.stop && pos <= end && fail[0] == null) {
                             try {
-                                boolean yt = Segmented.googlevideo(it.audioUrl);
+                                Item.LinkSnap ls = it.linkSnap();
+                                boolean yt = Segmented.googlevideo(ls.audioUrl);
                                 long reqEnd = yt ? Math.min(end, pos + chunk - 1) : end;
-                                HttpURLConnection c = Segmented.open(it.audioUrl, pos, reqEnd, 8, it.audioHeaders, triedQuery);
+                                HttpURLConnection c = Segmented.open(ls.audioUrl, pos, reqEnd, 8, ls.audioHeaders, triedQuery);
                                 int code = c.getResponseCode();
                                 boolean rangeOk = (code == 206) || (triedQuery && code == 200);
                                 if (!rangeOk) {
@@ -100,9 +103,9 @@ final class Merger {
                                         long nowMs = System.currentTimeMillis();
                                         if (stall0[pi] == 0) stall0[pi] = nowMs;
                                         if (nowMs - stall0[pi] < 120_000L) {
-                                            if (nowMs - lastRef[pi] > 10_000L) {
+                                            if (nowMs - lastRef[pi] > 6_000L) {
                                                 lastRef[pi] = nowMs;
-                                                if (Segmented.refresh(it, pos, true)) triedQuery = false;
+                                                if (Segmented.refresh(it, pos, true, true, ls.audioUrl)) triedQuery = false;
                                             }
                                             for (int w = 0; w < 8 && !it.stop; w++) Thread.sleep(250);
                                             continue;
@@ -157,12 +160,13 @@ final class Merger {
         int refreshes = 0;
         try (FileOutputStream out = new FileOutputStream(to)) {
             while (!it.stop && (total < 0 || pos < total)) {
-                HttpURLConnection c = Segmented.open(it.audioUrl, pos, pos + chunk - 1, 8, it.audioHeaders);
+                Item.LinkSnap ls = it.linkSnap();
+                HttpURLConnection c = Segmented.open(ls.audioUrl, pos, pos + chunk - 1, 8, ls.audioHeaders);
                 int code = c.getResponseCode();
-                if (code == 403 && refreshes < 3 && Segmented.googlevideo(it.audioUrl)) {
+                if (code == 403 && refreshes < 3 && Segmented.googlevideo(ls.audioUrl)) {
                     c.disconnect();
                     refreshes++;
-                    if (Segmented.refresh(it, pos, true)) continue;
+                    if (Segmented.refresh(it, pos, true, true, ls.audioUrl)) continue;
                 }
                 if (code != 206 && code != 200) throw new Exception("Audio server answered " + code);
                 String cr = c.getHeaderField("Content-Range");
@@ -187,14 +191,15 @@ final class Merger {
         int refreshes = 0;
         try (FileOutputStream out = new FileOutputStream(to)) {
             while (total < 0 || pos < total) {
-                String u = it != null ? it.audioUrl : url;
-                String h = it != null ? it.audioHeaders : headers;
+                Item.LinkSnap ls = it != null ? it.linkSnap() : null;
+                String u = ls != null ? ls.audioUrl : url;
+                String h = ls != null ? ls.audioHeaders : headers;
                 HttpURLConnection c = Segmented.open(u, pos, pos + chunk - 1, 8, h);
                 int code = c.getResponseCode();
                 if (code == 403 && it != null && refreshes < 3 && Segmented.googlevideo(u)) {
                     c.disconnect();
                     refreshes++;
-                    if (Segmented.refresh(it, pos, true)) continue;
+                    if (Segmented.refresh(it, pos, true, true, u)) continue;
                 }
                 if (code != 206 && code != 200) throw new Exception("Audio server answered " + code);
                 String cr = c.getHeaderField("Content-Range");

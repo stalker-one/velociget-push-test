@@ -212,7 +212,7 @@ def download_stream(url, out_path, fmt_id=None, is_audio=False, cookiefile=None,
             "continuedl": True,
             "retries": 8,
             "fragment_retries": 8,
-            "http_chunk_size": 1048576,  # 1 MiB chunks avoid GVS range-threshold 403s
+            "http_chunk_size": 2097152,  # 2 MiB chunks halve round-trips while staying under GVS 403 thresholds
             "progress_hooks": [hook],
             "extractor_retries": 1,
         }
